@@ -428,13 +428,12 @@ public actor TransmissionRPCClient {
         }
 
         let credentials = credentials(for: config)
-        if !credentials.username.isEmpty {
-            let authPayload = "\(credentials.username):\(credentials.password)"
-            guard let encoded = authPayload.data(using: .utf8)?.base64EncodedString() else {
-                throw TransmissionRPCError.serialization("Failed to encode Basic auth.")
-            }
-            request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
+        // Some routers require Basic authentication even for an empty login.
+        let authPayload = "\(credentials.username):\(credentials.password)"
+        guard let encoded = authPayload.data(using: .utf8)?.base64EncodedString() else {
+            throw TransmissionRPCError.serialization("Failed to encode Basic auth.")
         }
+        request.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
 
         let body = RPCBody(method: method, arguments: arguments)
         do {

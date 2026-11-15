@@ -112,6 +112,20 @@ struct TransmissionRPCClientTests {
         #expect(auth.hasPrefix("Basic "))
     }
 
+    @Test("sends basic authentication for an empty router login")
+    func sendsEmptyBasicAuthHeader() async throws {
+        let transport = URLProtocolStubTransport(responses: [
+            .http(status: 200, headers: [:], body: #"{"result":"success","arguments":{"downloadSpeed":0,"uploadSpeed":0}}"#)
+        ])
+        let config = TransmissionRPCConfig(
+            profile: RemoteProfile(name: "Router", rpcURL: URL(string: "http://localhost:8090/transmission/rpc")!, username: ""),
+            password: ""
+        )
+        let client = TransmissionRPCClient(config: config, session: transport.session)
+        _ = try await client.fetchSessionStats()
+        #expect(transport.recordedRequests.first?.value(forHTTPHeaderField: "Authorization") == "Basic Og==")
+    }
+
     @Test("uses credentials embedded in the RPC URL")
     func usesURLCredentials() async throws {
         let transport = URLProtocolStubTransport(responses: [
