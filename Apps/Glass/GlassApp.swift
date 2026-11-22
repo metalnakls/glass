@@ -2,6 +2,7 @@ import AppKit
 import GlassRemoteCore
 import GlassRemoteServices
 import GlassRemoteUI
+import OSLog
 import Sparkle
 import SwiftUI
 import UserNotifications
@@ -12,6 +13,11 @@ import UserNotifications
 private enum GlassEntryPoint {
     @MainActor static func main() {
         guard !CommandLine.arguments.contains("--background-worker") else { return }
+        if CommandLine.arguments.contains("--remove-background-launch-agent") {
+            do { try GlassBackgroundService.removeLaunchAgent() }
+            catch { print("Worker removal failed: \(error)"); exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--use-background-launch-agent") {
             do { try GlassBackgroundService.useLaunchAgent() }
             catch { print("Worker migration failed: \(error)"); exit(1) }
@@ -31,6 +37,18 @@ private enum GlassEntryPoint {
         if runLocalDataLocationCommand() { return }
         if runCachedDownloadInspection() { return }
         if runSeasonNamingCommand() { return }
+        #endif
+        do {
+            try GlassBackgroundService.recoverDownloadsWorkerOnLaunch()
+        } catch {
+            Logger(subsystem: "tsmc.glass", category: "background")
+                .error("Recover Downloads worker: \(error.localizedDescription, privacy: .public)")
+            #if DEBUG
+            if CommandLine.arguments.contains("--check-worker-startup") { print(error); exit(1) }
+            #endif
+        }
+        #if DEBUG
+        if CommandLine.arguments.contains("--check-worker-startup") { return }
         #endif
         GlassApp.main()
     }

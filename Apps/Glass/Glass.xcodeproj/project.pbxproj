@@ -9,6 +9,8 @@
 
         120000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../GlassQuickLook/PreviewViewController.swift; sourceTree = "<group>"; };
         120000000000000000000002 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = GlassQuickLook.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+        160000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = LaunchAgents/tsmc.glass.downloads.plist; sourceTree = "<group>"; };
+        160000000000000000000002 = {isa = PBXBuildFile; fileRef = 160000000000000000000001; };
         120000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = LaunchAgents/tsmc.glass.background.plist; sourceTree = "<group>"; };
         120000000000000000000004 = {isa = PBXBuildFile; fileRef = 120000000000000000000001; };
         120000000000000000000005 = {isa = PBXBuildFile; fileRef = 120000000000000000000002; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -18,7 +20,7 @@
         120000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (120000000000000000000004, ); runOnlyForDeploymentPostprocessing = 0; };
         12000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (120000000000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
         12000000000000000000000B = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (120000000000000000000005, 140000000000000000000005, ); name = "Embed Quick Look"; runOnlyForDeploymentPostprocessing = 0; };
-        12000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = Contents/Library/LaunchAgents; dstSubfolderSpec = 1; files = (120000000000000000000006, ); name = "Embed Launch Agent"; runOnlyForDeploymentPostprocessing = 0; };
+        12000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = Contents/Library/LaunchAgents; dstSubfolderSpec = 1; files = (120000000000000000000006, 160000000000000000000002, ); name = "Embed Launch Agent"; runOnlyForDeploymentPostprocessing = 0; };
         12000000000000000000000D = {isa = PBXContainerItemProxy; containerPortal = 108000000000000000000001; proxyType = 1; remoteGlobalIDString = 12000000000000000000000F; remoteInfo = GlassQuickLook; };
         12000000000000000000000E = {isa = PBXTargetDependency; target = 12000000000000000000000F; targetProxy = 12000000000000000000000D; };
         12000000000000000000000F = {isa = PBXNativeTarget; buildConfigurationList = 120000000000000000000010; buildPhases = (120000000000000000000009, 12000000000000000000000A, ); buildRules = (); dependencies = (); name = GlassQuickLook; packageProductDependencies = (120000000000000000000008, ); productName = GlassQuickLook; productReference = 120000000000000000000002; productType = "com.apple.product-type.app-extension"; };

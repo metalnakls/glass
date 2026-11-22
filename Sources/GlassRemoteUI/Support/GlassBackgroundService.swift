@@ -14,7 +14,6 @@ public enum GlassBackgroundService {
     public static var isEnabled: Bool {
         if UserDefaults.standard.bool(forKey: "GlassBackground.launchAgentInstalled") {
             return UserDefaults.standard.bool(forKey: "GlassBackground.enabled")
-                && !NSRunningApplication.runningApplications(withBundleIdentifier: "tsmc.glass.worker").isEmpty
         }
         return service.status == .enabled
     }
@@ -34,7 +33,62 @@ public enum GlassBackgroundService {
         if requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
+    /// Reconcile the installer-managed worker before the first window opens.
+    public static func recoverDownloadsWorkerOnLaunch() throws {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "GlassBackground.launchAgentInstalled"),
+              defaults.bool(forKey: "GlassBackground.enabled") else { return }
+        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+        let label = bundleID + ".downloads"
+
+        let domain = "gui/\(getuid())"
+        // A loaded KeepAlive job can be between processes. Only launchd's
+        // service-not-found result authorizes a new registration.
+        guard try launchctl(["print", domain + "/" + label]).status == 113 else { return }
+        let overrides = try launchctl(["print-disabled", domain])
+        guard overrides.status == 0 else { return }
+        for line in overrides.output.split(separator: "\n") {
+            let fields = line.components(separatedBy: "=>").map { $0.trimmingCharacters(in: .whitespaces) }
+            if fields.count == 2, fields[0] == "\"\(label)\"", ["disabled", "true"].contains(fields[1]) { return }
+        }
+
+        let name = label + ".plist"
+        // Foundation resolves the current user's home to the app container.
+        guard let directory = getpwuid(getuid())?.pointee.pw_dir else { return }
+        let legacyPlist = URL(fileURLWithPath: String(cString: directory))
+            .appendingPathComponent("Library/LaunchAgents").appendingPathComponent(name)
+        let agent = SMAppService.agent(plistName: name)
+        guard SMAppService.statusForLegacyPlist(at: legacyPlist) != .requiresApproval,
+              agent.status != .requiresApproval else { return }
+        try agent.register()
+    }
+
+    private static func launchctl(_ arguments: [String]) throws -> (status: Int32, output: String) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = arguments
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        return (task.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    public static func removeLaunchAgent() throws {
+        UserDefaults.standard.set(false, forKey: "GlassBackground.enabled")
+        try retireRecoveredAgent()
+    }
+
+    private static func retireRecoveredAgent() throws {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        let agent = SMAppService.agent(plistName: identifier + ".downloads.plist")
+        if agent.status == .enabled { try agent.unregister() }
+    }
+
     public static func useLaunchAgent() throws {
+        try retireRecoveredAgent()
         if service.status != .notRegistered && service.status != .notFound { try service.unregister() }
         if previousService.status != .notRegistered && previousService.status != .notFound { try previousService.unregister() }
         UserDefaults.standard.set(true, forKey: "GlassBackground.launchAgentInstalled")

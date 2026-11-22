@@ -208,10 +208,23 @@ that were already downloaded. Pages deployment verifies these pins before
 uploading the site. This changes installer distribution, not the app version.
 
 Unsigned releases use a separate, sandboxed Downloads worker. macOS rejects an
-ad-hoc helper launched through SMAppService even when registration reports
+ad-hoc helper launched as an SMAppService login item even when registration reports
 success, so the installer uses `~/Library/LaunchAgents/tsmc.glass.downloads.plist`.
 The main app does not run the watcher. Its enable/disable control communicates
 with the worker. The worker continues when Glass closes.
+
+When Glass opens with installer-managed Smart Rename enabled, it checks the
+current GUI login’s `tsmc.glass.downloads` job. If the job is missing, Glass requests registration
+through the bundled Service Management agent with that same label and worker.
+A loaded job, a disabled launchd label, or a Login Items approval requirement
+leaves registration alone. Switching Smart Rename off skips this check. The
+installer’s uninstall command also retires any recovered agent.
+
+Run `python3 Scripts/test-worker-startup-recovery.py` after a Debug build to
+exercise this with isolated app and worker identifiers. The signed local build
+restored an unloaded installer-style job twice and renamed both probe files.
+With `--adhoc`, Service Management denied registration in the installer-style
+test on this Mac. Public builds still have the standalone installer repair path.
 
 The standalone `install-background-worker.sh` release asset remains available
 for existing app installations and supports removal:
