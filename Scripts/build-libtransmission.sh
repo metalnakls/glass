@@ -20,6 +20,12 @@ git -C "$SOURCE_DIR" fetch --depth 1 origin "$REVISION"
 git -C "$SOURCE_DIR" checkout --detach "$REVISION"
 git -C "$SOURCE_DIR" submodule update --init --recursive
 
+# The checkout is reused by Debug and Release builds.
+identity_patch="$ROOT_DIR/Vendor/transmission/glass-identity.patch"
+if ! git -C "$SOURCE_DIR" apply --reverse --check "$identity_patch" 2>/dev/null; then
+    git -C "$SOURCE_DIR" apply "$identity_patch"
+fi
+
 if [ "$CONFIGURATION" = "Release" ]; then
     CMAKE_BUILD_TYPE="Release"
 else

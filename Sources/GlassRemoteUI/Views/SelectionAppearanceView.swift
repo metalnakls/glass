@@ -38,6 +38,7 @@ public struct SelectionAppearanceView: View {
     @AppearanceStorage("GlassHaptics.swipe") private var swipeHaptics = true
     @AppearanceStorage("GlassHaptics.drag") private var dragHaptics = true
     @AppearanceStorage("GlassHaptics.selection") private var selectionHaptics = true
+    @AppStorage("GlassLocal.identifyAsGlass") private var identifyAsGlass = true
     @State private var backgroundEnabled = GlassBackgroundService.isEnabled
     @State private var saveStatus: String?
     @SceneStorage("GlassTune.section") private var sectionName = TuningSection.icons.rawValue
@@ -325,6 +326,10 @@ public struct SelectionAppearanceView: View {
                 Toggle(glassText("Selection"), isOn: $selectionHaptics)
             }.disabled(!hapticsEnabled)
         case .background:
+            Toggle(glassText("Identify as Glass"), isOn: $identifyAsGlass)
+            Text(glassText("Applies to trackers and peers the next time the local torrent engine starts."))
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
             Toggle(glassText("Background worker"), isOn: Binding(get: { backgroundEnabled }, set: { enabled in
                 do { try GlassBackgroundService.setEnabled(enabled); backgroundEnabled = enabled }
                 catch { saveStatus = error.localizedDescription }

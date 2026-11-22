@@ -36,6 +36,7 @@ trap 'rm -f "$staging"' EXIT
 # PlistBuddy encodes paths as data, including spaces, rather than shell code.
 printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>' > "$staging"
 /usr/libexec/PlistBuddy -c "Add :Label string $label" "$staging"
+/usr/libexec/PlistBuddy -c "Add :AssociatedBundleIdentifiers string tsmc.glass" "$staging"
 /usr/libexec/PlistBuddy -c 'Add :ProgramArguments array' "$staging"
 /usr/libexec/PlistBuddy -c "Add :ProgramArguments:0 string $worker/Contents/MacOS/GlassWorker" "$staging"
 /usr/libexec/PlistBuddy -c 'Add :RunAtLoad bool true' "$staging"
@@ -43,17 +44,25 @@ printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/
 /usr/libexec/PlistBuddy -c 'Add :ThrottleInterval integer 10' "$staging"
 plutil -lint "$staging"
 chmod 600 "$staging"
-launchctl bootout "$domain/$label" 2>/dev/null || true
-mv "$staging" "$plist"
-launchctl enable "$domain/$label"
+# The worker already exits on an installed version change. Keep its registration
+# intact across repairs when the executable and job configuration still match.
 registered=0
-for ((attempt=0; attempt<5; attempt++)); do
-    if launchctl bootstrap "$domain" "$plist"; then
-        registered=1
-        break
-    fi
-    sleep 1
-done
+if ! cmp -s "$staging" "$plist"; then
+    mv "$staging" "$plist"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+elif launchctl print "$domain/$label" >/dev/null 2>&1; then
+    registered=1
+fi
+launchctl enable "$domain/$label"
+if (( ! registered )); then
+    for ((attempt=0; attempt<5; attempt++)); do
+        if launchctl bootstrap "$domain" "$plist"; then
+            registered=1
+            break
+        fi
+        sleep 1
+    done
+fi
 [[ "$registered" -eq 1 ]] || { echo 'Worker registration failed.' >&2; exit 1; }
 for ((attempt=0; attempt<20; attempt++)); do
     if launchctl print "$domain/$label" | grep -q 'state = running'; then

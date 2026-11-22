@@ -80,6 +80,8 @@ Account for native safe-area reservation, row insets and title interior once.
 Tune changes invalidate SwiftUI layout and any cached AppKit measurements. An
 arbitrary delay or unrelated state toggle is not a permanent invalidation fix.
 
+Tune → Background owns **Identify as Glass**, a local preference enabled by default. The local torrent engine reads it when creating a session, before restoring torrents. Turning it off restores the embedded Transmission identity.
+
 ## Other accepted behavior to protect
 
 - Inspector and Add share the file browser, search, location and dock parts.
@@ -103,10 +105,9 @@ arbitrary delay or unrelated state toggle is not a permanent invalidation fix.
 - Multiple imports remain visible as queued cards; none disappear silently.
   Pre-add file rows show size/selection, not meaningless download percentages.
 - Empty Quick Look uses an empty selection/unavailable state, never a generated
-  text-file stand-in. Torrent files use content-aware dotted ghost artwork through
-  Quick Look and the Downloads worker; the bundled document icon remains the
-  fallback. Shared owners and limits are in [FILE-ICONS.md](FILE-ICONS.md). Wide
-  artwork stays centered within its established box.
+  text-file stand-in. Finder uses the system document icon for torrent files.
+  The Downloads worker owns Smart Rename. Shared owners and limits are in
+  [FILE-ICONS.md](FILE-ICONS.md). Wide artwork stays centered within its established box.
 - Drafts remain selectable native list entries with shared row chrome, separator
   neighbors, swipe removal, and focused Delete/Command-Delete actions. Resolve
   their stable list identity through the draft store; removal discards saved Add

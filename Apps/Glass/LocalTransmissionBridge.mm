@@ -83,6 +83,8 @@ static std::vector<tr_file_index_t> FileIndices(NSArray<NSNumber *> *numbers);
     std::string downloads = _downloadPath.UTF8String;
     tr_variant settings = tr_sessionLoadSettings(config);
     if (auto *map = settings.get_if<tr_variant::Map>()) {
+        NSNumber *identityPreference = [NSUserDefaults.standardUserDefaults objectForKey:@"GlassLocal.identifyAsGlass"];
+        map->insert_or_assign(tr_quark_new("glass-client-identity"), identityPreference == nil || identityPreference.boolValue);
         map->insert_or_assign(TR_KEY_download_dir, downloads);
         map->insert_or_assign(TR_KEY_lpd_enabled, false);
         map->insert_or_assign(TR_KEY_port_forwarding_enabled, false);

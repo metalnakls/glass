@@ -34,6 +34,11 @@ try:
     assert target.exists(), 'Installed worker did not rename fixture'
     assert not source.exists(), 'Source was not moved'
     assert target.read_bytes()==data, 'Torrent contents changed'
+    attrs = subprocess.check_output(['xattr', str(target)], text=True).splitlines()
+    assert 'tsmc.glass.ghost-icon' not in attrs, 'Worker attached Glass artwork'
+    if 'com.apple.FinderInfo' in attrs:
+        finder_info = bytes.fromhex(subprocess.check_output(['xattr', '-px', 'com.apple.FinderInfo', str(target)], text=True))
+        assert not (finder_info[8] & 0x04), 'Worker set the custom-icon flag'
     print(f'Installed {info["CFBundleVersion"]} LaunchAgent renamed the Downloads fixture and preserved all bytes.')
 finally:
     if args.test_toggle:

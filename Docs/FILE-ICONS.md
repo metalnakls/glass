@@ -35,23 +35,11 @@ Finder artwork is static and neutral so it can sit on light or dark backgrounds;
 it cannot contain a live SwiftUI glass effect. File-type artwork comes from
 `NSWorkspace`, including types registered by other apps, with a generic fallback.
 
-Two native surfaces use that renderer:
-
-- `GlassThumbnail` is a Quick Look thumbnail extension for exactly
-  `org.bittorrent.torrent`. It reads at most 8 MiB, parses off the main actor,
-  renders off the main actor, returns a bounded bitmap, and never writes to the source file. Finder decides
-  when to request/cache thumbnails; its “Show icon preview” setting applies.
-- The existing Downloads worker adds per-file Finder custom icons while doing
-  its existing scan. It uses the same authorized folder and service lifecycle.
-  It changes resource-fork/Finder metadata only, leaving metainfo bytes and
-  info hashes intact. GlassWorker owns this scan with the UI open or closed. Only debug builds
-  currently register this login item.
-
-`TorrentFinderIconWriter` serializes custom-icon writes. A versioned marker and
-resource-fork digest make repeat scans idempotent. Existing custom icons, later
-user replacements, and user removals are preserved. File modification time is
-rechecked after rendering. Unrecognized payloads are left alone. Files outside
-Downloads rely on Quick Look; the app does not start scanning other folders.
+Finder uses the native torrent document icon. Glass supplies its Icon Composer
+app icon and leaves document icon composition to macOS. The thumbnail extension
+declines thumbnail requests so Finder can display the document icon. Smart
+Rename preserves per-file artwork selected by the user. The custom icon writer
+is retained for isolated artwork tests.
 
 ## Platform references
 

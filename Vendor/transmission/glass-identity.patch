@@ -1,0 +1,126 @@
+diff --git a/libtransmission/peer-msgs.cc b/libtransmission/peer-msgs.cc
+index c65a31909..87dc4d72e 100644
+--- a/libtransmission/peer-msgs.cc
++++ b/libtransmission/peer-msgs.cc
+@@ -1195,7 +1195,7 @@ void tr_peerMsgsImpl::send_ltep_handshake()
+     // Client name and version (as a utf-8 string). This is a much more
+     // reliable way of identifying the client than relying on the
+     // peer id encoding.
+-    val.try_emplace(TR_KEY_v, tr_variant::unmanaged_string(TR_NAME " " USERAGENT_PREFIX));
++    val.try_emplace(TR_KEY_v, tr_variant::unmanaged_string(session->identify_as_glass ? "Glass" : TR_NAME " " USERAGENT_PREFIX));
+
+     // https://www.bittorrent.org/beps/bep_0021.html
+     // A peer that is a partial seed SHOULD include an extra header in
+diff --git a/libtransmission/session.cc b/libtransmission/session.cc
+index 40f56dcfd..5c86752a9 100644
+--- a/libtransmission/session.cc
++++ b/libtransmission/session.cc
+@@ -185,13 +185,13 @@ tr_port tr_session::randomPort() const
+    characters, where x is the major version number, y is the
+    minor version number, z is the maintenance number, and b
+    designates beta (Azureus-style) */
+-tr_peer_id_t tr_peerIdInit()
++tr_peer_id_t tr_peerIdInit(bool identify_as_glass)
+ {
+     auto peer_id = tr_peer_id_t{};
+     auto* it = std::data(peer_id);
+
+     // starts with -TRXXXX-
+-    auto constexpr Prefix = std::string_view{ PEERID_PREFIX };
++    auto const Prefix = identify_as_glass ? std::string_view{ "Glass" } : std::string_view{ PEERID_PREFIX };
+     auto const* const end = it + std::size(peer_id);
+     it = std::copy_n(std::data(Prefix), std::size(Prefix), it);
+
+@@ -323,7 +323,7 @@ std::optional<std::string> tr_session::WebMediator::cookieFile() const
+
+ std::optional<std::string_view> tr_session::WebMediator::userAgent() const
+ {
+-    return TR_NAME "/" SHORT_VERSION_STRING;
++    return session_->identify_as_glass ? "Glass" : TR_NAME "/" SHORT_VERSION_STRING;
+ }
+
+ std::optional<std::string> tr_session::WebMediator::bind_address_V4() const
+@@ -605,7 +605,8 @@ tr_session* tr_sessionInit(std::string_view const config_dir, bool message_queue
+     }
+
+     // initialize the bare skeleton of the session object
+-    auto* const session = new tr_session{ config_dir, tr_variant::make_map() };
++    auto const branded = client_settings.get_if<tr_variant::Map>()->value_if<bool>(tr_quark_new("glass-client-identity"));
++    auto* const session = new tr_session{ config_dir, tr_variant::make_map(), branded.value_or(false) };
+     bandwidthGroupRead(session, config_dir);
+
+     // run initImpl() in the libtransmission thread
+@@ -2162,8 +2163,9 @@ auto makeBlocklistDir(std::string_view config_dir)
+ }
+ } // namespace
+
+-tr_session::tr_session(std::string_view config_dir, tr_variant const& settings_dict)
+-    : config_dir_{ config_dir }
++tr_session::tr_session(std::string_view config_dir, tr_variant const& settings_dict, bool branded)
++    : identify_as_glass{ branded }
++    , config_dir_{ config_dir }
+     , resume_dir_{ makeResumeDir(config_dir) }
+     , torrent_dir_{ makeTorrentDir(config_dir) }
+     , blocklist_dir_{ makeBlocklistDir(config_dir) }
+diff --git a/libtransmission/session.h b/libtransmission/session.h
+index 09e1ceb25..60718c3e7 100644
+--- a/libtransmission/session.h
++++ b/libtransmission/session.h
+@@ -68,7 +68,7 @@
+ #include "libtransmission/verify.h"
+ #include "libtransmission/web.h"
+
+-tr_peer_id_t tr_peerIdInit();
++tr_peer_id_t tr_peerIdInit(bool identify_as_glass = false);
+
+ class tr_peer_socket;
+ struct tr_pex;
+@@ -397,7 +397,9 @@ private:
+ public:
+     using Settings = tr::SessionSettings;
+
+-    explicit tr_session(std::string_view config_dir, tr_variant const& settings_dict);
++    explicit tr_session(std::string_view config_dir, tr_variant const& settings_dict, bool identify_as_glass = false);
++
++    bool const identify_as_glass;
+
+     [[nodiscard]] std::string_view sessionId() const
+     {
+diff --git a/libtransmission/torrent.cc b/libtransmission/torrent.cc
+index 3865265a2..965590872 100644
+--- a/libtransmission/torrent.cc
++++ b/libtransmission/torrent.cc
+@@ -1078,7 +1078,7 @@ tr_torrent* tr_torrentNew(tr_ctor* ctor, tr_torrent** setme_duplicate_of)
+         return nullptr;
+     }
+
+-    auto* const tor = new tr_torrent{ std::move(metainfo) };
++    auto* const tor = new tr_torrent{ std::move(metainfo), session->identify_as_glass };
+     tor->verify_done_callback_ = ctor->steal_verify_done_callback();
+     tor->init(*ctor);
+     return tor;
+diff --git a/libtransmission/torrent.h b/libtransmission/torrent.h
+index 410af5e29..31adac3f0 100644
+--- a/libtransmission/torrent.h
++++ b/libtransmission/torrent.h
+@@ -173,9 +173,10 @@ struct tr_torrent
+
+     // ---
+
+-    explicit tr_torrent(tr_torrent_metainfo&& tm)
++    explicit tr_torrent(tr_torrent_metainfo&& tm, bool identify_as_glass = false)
+         : metainfo_{ std::move(tm) }
+         , completion_{ this, &metainfo_.block_info() }
++        , peer_id_{ tr_peerIdInit(identify_as_glass) }
+     {
+     }
+
+@@ -1401,7 +1402,7 @@ private:
+      * peer_id that was registered by the peer. The peer_id from the tracker
+      * and in the handshake are expected to match.
+      */
+-    tr_peer_id_t peer_id_ = tr_peerIdInit();
++    tr_peer_id_t peer_id_;
+
+     time_t date_active_ = 0;
+     time_t date_added_ = 0;

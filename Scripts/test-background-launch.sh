@@ -13,4 +13,4 @@ done
 codesign --verify --deep --strict "$app"
 result="$("$worker/Contents/MacOS/GlassWorker" --background-worker-self-test)"
 printf '%s\n' "$result"
-[[ "$result" == *"Worker rename, ghost icon, byte preservation, and prohibited activation passed:"* ]]
+[[ "$result" == *"Worker rename, native document icon, byte preservation, and prohibited activation passed:"* ]]

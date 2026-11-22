@@ -234,6 +234,20 @@ if [[ ! -d "$APP_DIR" ]]; then
     echo "Build completed without the expected app bundle: $APP_DIR" >&2
     exit 1
 fi
+# actool emits a legacy app-icon fallback alongside the Icon Composer asset.
+# Keep the dynamic asset as the sole source for the app and its document badge.
+app_plist="$APP_DIR/Contents/Info.plist"
+resources="$APP_DIR/Contents/Resources"
+icon_name="$(plutil -extract CFBundleIconName raw -o - "$app_plist")"
+[[ "$icon_name" == Transmission && -s "$resources/Assets.car" ]]
+if plutil -extract CFBundleIconFile raw -o /dev/null "$app_plist" 2>/dev/null ||
+   [[ -f "$resources/Transmission.icns" || -f "$resources/TransmissionDocument.icns" ]]; then
+    if plutil -extract CFBundleIconFile raw -o /dev/null "$app_plist" 2>/dev/null; then
+        plutil -remove CFBundleIconFile "$app_plist"
+    fi
+    rm -f "$resources/Transmission.icns" "$resources/TransmissionDocument.icns"
+    codesign --force --sign "$SIGN_IDENTITY" --preserve-metadata=identifier,entitlements,flags,runtime "$APP_DIR"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 codesign --display --verbose=4 "$APP_DIR" 2>&1
 
