@@ -34,6 +34,11 @@ macOS permission requirement.
 
 ## Git delivery
 
+Keep scratch directories and their contents out of Git, including screenshots,
+exports, and hidden layers inside scratch icon projects. Stage specific project
+paths and inspect `git diff --cached --name-status` before every commit.
+If the index includes scratch files, exclude them from the commit.
+
 When a turn changes project files and all required validation succeeds, commit only that turn's files. Choose a concise commit name automatically. Ask no commit-naming questions; rename only when the user requests it and before pushing. Preserve unrelated work, never force-push or rewrite published history, and diagnose and resolve validation failures before delivery.
 
 Never push without an explicit yes in the conversation. Commit locally; discuss pushing only after the requested work is complete. `Scripts/build-mac-app.sh` prints a push reminder after four build/install runs without a push, and repeats it every three runs after that; when that reminder appears, ask the user whether to push and list the unpushed commits. A user request not to push for a specific turn always takes precedence.
