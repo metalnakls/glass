@@ -31,6 +31,8 @@ struct SpelledOutEpisodeNamingTests {
         ("Show - SERIES 1 EPISODE 01 - Pilot.avi", "S01E01 — Pilot.avi"),
         ("Show.S02E20.Title.mkv", "S02E20 — Title.mkv"),
         ("Show.2x20.Title.mkv", "S02E20 — Title.mkv"),
+        ("S01E01 — WEBDLRip NewStudio TV.avi", "S01E01.avi"),
+        ("S01E14 — HDTVRip NewStudio TV.avi", "S01E14.avi"),
         ("Episode 22.avi", "Episode 22.avi"),
         ("Film.2024.1080p.mkv", "Film.mkv")
     ])

@@ -372,7 +372,7 @@ public enum TorrentNameCleaner {
 
     private static let releaseNoiseTokens: Set<String> = [
         "aac", "amzn", "atmos", "av1", "bdrip", "bluray", "brip", "cam", "dd", "dsnp", "dts", "dv",
-        "dvdrip", "hdr", "hdr10", "hevc", "hdtv", "imax", "multi", "nf", "proper", "repack",
-        "remux", "uhd", "web", "webdl", "webrip", "yify"
+        "dvdrip", "hdr", "hdr10", "hevc", "hdtv", "hdtvrip", "imax", "multi", "newstudio", "nf", "proper", "repack",
+        "remux", "uhd", "web", "webdl", "webdlrip", "webrip", "yify"
     ]
 }
