@@ -29,7 +29,6 @@ public enum GlassAppearanceDefaults {
         "GlassLayout.sideMargin": 16.0,
         "GlassScroll.hideScrollbars": true,
         "GlassInspector.permanentSearch": true,
-        "GlassInspector.showPup": true,
         "GlassAdd.showIcon": true,
         "GlassAdd.titleTopPadding": 20.0,
         "GlassAdd.titleLeftPadding": 20.0,

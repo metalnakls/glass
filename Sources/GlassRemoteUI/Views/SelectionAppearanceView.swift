@@ -26,7 +26,6 @@ public struct SelectionAppearanceView: View {
     @AppearanceStorage("GlassLayout.sideMargin") private var sideMargin = 16.0
     @AppearanceStorage("GlassScroll.hideScrollbars") private var hideScrollbars = true
     @AppearanceStorage("GlassInspector.permanentSearch") private var permanentInspectorSearch = true
-    @AppearanceStorage("GlassInspector.showPup") private var showInspectorPup = true
     @AppearanceStorage("GlassAdd.showIcon") private var addIcon = true
     @AppearanceStorage("GlassAdd.titleTopPadding") private var addTitleTopPadding = 20.0
     @AppearanceStorage("GlassAdd.titleLeftPadding") private var addTitleLeftPadding = 20.0
@@ -340,8 +339,6 @@ public struct SelectionAppearanceView: View {
                 Text(glassText("Allow Glass in Login Items to finish enabling the worker.")).font(.caption)
             }
         case .inspector:
-            Toggle(glassText("Show pup"), isOn: $showInspectorPup)
-                .help(glassText("Show the decorative pup when the Inspector is empty."))
             Toggle(glassText("Permanent full-width search"), isOn: $permanentInspectorSearch)
             Toggle(glassText("Native selection highlight"), isOn: $nativeInspectorHighlight)
             sharedSideMargins

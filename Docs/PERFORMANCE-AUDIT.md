@@ -216,8 +216,6 @@ Tune's header colour controls were inactive under the system blur and have been
 removed; their saved keys remain intact. The native material owns its colour.
 Strength, gradient reach and background timing now act on the real backdrop.
 Timing labels distinguish fast-scroll title restoration from section removal.
-Tune → Inspector adds **Show pup**, default on, using the existing save/reset
-owner. A native check observed child-panel counts 1 → 0 → 1 when toggled on/off/on.
 
 Inspector, Headers, Motion and Icons fit the 260- and 340-point Inspector limits
 in the native layout fixture, with document width equal to viewport width.

@@ -195,11 +195,6 @@ The header strength, reach and background timing controls now affect that native
 backdrop. The title exit label describes section removal. Scroll speed has no title
 opacity control.
 
-`GlassInspector.showPup` is a Boolean, default `true`, exposed as **Show pup** in
-Tune → Inspector. It removes/recreates the decorative child panel immediately,
-and participates in save/reset through the existing appearance owner. It does
-not change Inspector selection, layout or focus.
-
 ### File browser margins and hierarchy — 5 November 2026
 
 `GlassContentMargins` owns the horizontal document margin for file browsers,

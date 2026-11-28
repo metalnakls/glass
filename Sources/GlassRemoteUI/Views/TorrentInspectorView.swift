@@ -67,7 +67,7 @@ struct TorrentInspectorView: View {
                     .allowsHitTesting(snapshot.sourceID == sourceID && snapshot.selectionKey == selectionKey)
                     .accessibilityHidden(snapshot.sourceID != sourceID || snapshot.selectionKey != selectionKey)
             } else if selectionKey == nil {
-                Color.clear.background { if isVisible { InspectorPup() } }.accessibilityHidden(true)
+                Color.clear.accessibilityHidden(true)
             } else {
                 switch waitingPresentation {
                 case .hidden:
