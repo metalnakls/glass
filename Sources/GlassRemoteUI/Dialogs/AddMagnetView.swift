@@ -54,11 +54,11 @@ struct AddMagnetView: View {
     }
     private var link: String? { normalizedMagnetLink(from: magnet) }
     private var title: String {
-        URLComponents(string: magnet)?.queryItems?.first { $0.name == "dn" }?.value ?? glassText("New Torrent")
+        TorrentNameCleaner.suggestedMagnetName(magnet) ?? glassText("New Torrent")
     }
     private var prefersMacDownloads: Bool {
         TorrentDownloadDirectoryPolicy.prefersMacDownloads(
-            fileNames: [TorrentAddDraft.magnetDisplayName(magnet) ?? title]
+            fileNames: [TorrentNameCleaner.magnetDisplayName(magnet) ?? ""]
         )
     }
 

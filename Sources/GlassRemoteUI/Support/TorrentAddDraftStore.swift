@@ -36,12 +36,7 @@ struct TorrentAddDraft: Codable, Sendable, Identifiable, Equatable {
             let name = url.deletingPathExtension().lastPathComponent
             return name.isEmpty ? url.lastPathComponent : name
         }
-        return magnet.flatMap(TorrentAddDraft.magnetDisplayName)
-    }
-
-    static func magnetDisplayName(_ magnet: String) -> String? {
-        let value = URLComponents(string: magnet)?.queryItems?.first { $0.name == "dn" }?.value
-        return value?.isEmpty == false ? value : nil
+        return magnet.flatMap(TorrentNameCleaner.suggestedMagnetName)
     }
 }
 

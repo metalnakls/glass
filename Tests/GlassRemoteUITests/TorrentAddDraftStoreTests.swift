@@ -149,9 +149,9 @@ struct TorrentAddDraftStoreTests {
 
     @Test("A magnet draft offers its display name and no parsed items")
     func magnetDraftSummary() {
-        let magnet = "magnet:?xt=urn:btih:abc&dn=The%20Movie"
+        let magnet = "magnet:?xt=urn:btih:abc&dn=Rolling%20Loud%20The%20Movie%202026%201080p%20AMZN%20WEB-DL"
         let draft = TorrentAddDraft(id: UUID(), magnet: magnet)
-        #expect(draft.displayName == "The Movie")
+        #expect(draft.displayName == "Rolling Loud The Movie")
         #expect(draft.isEmpty == false)
     }
 }

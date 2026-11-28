@@ -897,7 +897,7 @@ public final class RemoteAppModel {
             errorMessage = "The magnet link has no valid torrent identity."
             return nil
         }
-        let name = URLComponents(string: magnet)?.queryItems?.first { $0.name == "dn" }?.value ?? "Magnet download"
+        let name = TorrentNameCleaner.suggestedMagnetName(magnet) ?? "Magnet download"
         let id = UUID()
         var entry = TorrentAddQueueEntry(id: id, sourceID: sourceID, name: name, size: 0, fileCount: 0,
             magnet: magnet, downloadDirectory: downloadDirectory, namingPlan: nil)

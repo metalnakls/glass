@@ -49,6 +49,19 @@ public struct TorrentBatchGroup: Sendable, Hashable, Identifiable {
 }
 
 public enum TorrentNameCleaner {
+    public static func magnetDisplayName(_ magnet: String) -> String? {
+        let items = URLComponents(string: magnet)?.queryItems
+        guard let name = items?.first(where: { $0.name == "dn" })?.value,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return name
+    }
+
+    /// Provisional title until the file list is available for the full naming plan.
+    public static func suggestedMagnetName(_ magnet: String) -> String? {
+        guard let name = magnetDisplayName(magnet) else { return nil }
+        return plan(rootName: name, files: [], selectedFileIndices: [])?.suggestedName ?? name
+    }
+
     public static func seasonDescriptor(for input: TorrentBatchNamingInput) -> TorrentSeasonDescriptor? {
         if let descriptor = seasonDescriptor(in: input.rootName) {
             return descriptor

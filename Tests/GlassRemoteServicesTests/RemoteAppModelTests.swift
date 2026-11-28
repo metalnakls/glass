@@ -267,6 +267,7 @@ struct RemoteAppModelTests {
         let id = try #require(model.enqueueMagnet(magnet, downloadDirectory: "/chosen", sourceID: profile.id, startPaused: true))
         #expect(try store.loadTorrentAddQueue().first?.downloadDirectory == "/chosen")
         #expect(try store.loadTorrentAddQueue().first?.magnet == magnet)
+        #expect(try store.loadTorrentAddQueue().first?.name == "Example Movie.mkv")
         // This is the sheet-dismissal cleanup. Ownership has moved to the queue.
         model.cancelMagnetPreview(magnet)
         #expect(await model.addTorrentFile(Data([1]), downloadDirectory: "/other", sourceID: profile.id))
