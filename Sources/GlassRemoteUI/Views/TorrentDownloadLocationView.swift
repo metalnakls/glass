@@ -8,7 +8,7 @@ struct TorrentDownloadLocation: Equatable {
     let directoryURL: URL?
 
     init(directory: String, localName: String?, serverName: String = "", link: TorrentThumbnailFolderLink?) {
-        let remoteFolder = URL(fileURLWithPath: directory).lastPathComponent
+        let remoteFolder = URL(fileURLWithPath: directory, isDirectory: true).lastPathComponent
         if localName != nil {
             directoryURL = URL(fileURLWithPath: directory, isDirectory: true)
             sourceName = remoteFolder.isEmpty ? directory : remoteFolder

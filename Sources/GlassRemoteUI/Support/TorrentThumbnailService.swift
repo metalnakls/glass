@@ -1,3 +1,4 @@
+import System
 import AppKit
 @preconcurrency import AVFoundation
 import MediaToolbox
@@ -76,20 +77,21 @@ struct TorrentThumbnailFolderLink: Codable, Sendable, Equatable {
     let bookmark: Data
 
     static func directoryURL(remoteRoot: String, localRoot: URL, directory: String) -> URL? {
-        fileURL(remoteRoot: remoteRoot, localRoot: localRoot, directory: directory, filePath: ".glass-location")?.deletingLastPathComponent()
+        guard remoteRoot.hasPrefix("/"), directory.hasPrefix("/") else { return nil }
+        // Remote path mapping is also used during view rendering. Keep it purely lexical.
+        let remote = FilePath(remoteRoot).lexicallyNormalized()
+        var suffix = FilePath(directory).lexicallyNormalized()
+        guard suffix.removePrefix(remote) else { return nil }
+        if suffix.string.isEmpty { return localRoot }
+        return localRoot.appendingPathComponent(suffix.string, isDirectory: true)
     }
 
     static func fileURL(remoteRoot: String, localRoot: URL, directory: String, filePath: String) -> URL? {
-        guard remoteRoot.hasPrefix("/"), directory.hasPrefix("/"), !filePath.isEmpty else { return nil }
-        let remote = URL(fileURLWithPath: remoteRoot, isDirectory: true).standardizedFileURL.path
-        let folder = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL.path
-        guard folder == remote || folder.hasPrefix(remote == "/" ? "/" : remote + "/"),
-              !filePath.hasPrefix("/"), !filePath.split(separator: "/").contains("..") else { return nil }
-        let suffix = String(folder.dropFirst(remote.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let root = localRoot.standardizedFileURL
-        let url = root.appendingPathComponent(suffix, isDirectory: true).appendingPathComponent(filePath).standardizedFileURL
-        guard url.path.hasPrefix(root.path == "/" ? "/" : root.path + "/") else { return nil }
-        return url
+        guard TorrentThumbnailInput.isSafeRelativePath(filePath),
+              let folder = directoryURL(remoteRoot: remoteRoot, localRoot: localRoot, directory: directory) else { return nil }
+        let relative = FilePath(filePath).lexicallyNormalized()
+        guard relative.string != "." else { return nil }
+        return folder.appendingPathComponent(relative.string, isDirectory: false)
     }
 }
 

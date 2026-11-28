@@ -1,3 +1,4 @@
+import System
 import Foundation
 import GlassRemoteCore
 import GlassRemoteServices
@@ -465,8 +466,8 @@ final class TorrentEpisodeIndexPublisher {
     ) -> SelectedRoot? {
         guard remoteRoot.hasPrefix("/"), downloadDirectory.hasPrefix("/"),
               let expectedKey = normalizedTitle(expectedTitle) else { return nil }
-        let base = URL(fileURLWithPath: remoteRoot, isDirectory: true).standardizedFileURL
-        let download = URL(fileURLWithPath: downloadDirectory, isDirectory: true).standardizedFileURL
+        let base = URL(fileURLWithPath: FilePath(remoteRoot).lexicallyNormalized().string, isDirectory: true)
+        let download = URL(fileURLWithPath: FilePath(downloadDirectory).lexicallyNormalized().string, isDirectory: true)
         guard isWithin(download.path, root: base.path) else { return nil }
         let videos = files.filter { TorrentNameCleaner.isPreviewableVideo($0.name) }
         guard !videos.isEmpty, videos.allSatisfy({ isSafeRelativePath($0.name) }) else { return nil }
@@ -482,7 +483,7 @@ final class TorrentEpisodeIndexPublisher {
         for video in videos where video.name.contains("/") {
             let parts = video.name.split(separator: "/").map(String.init)
             for count in 1...min(parts.count - 1, 3) {
-                proposed.insert(download.appendingPathComponent(parts.prefix(count).joined(separator: "/"), isDirectory: true).standardizedFileURL.path)
+                proposed.insert(download.appendingPathComponent(parts.prefix(count).joined(separator: "/"), isDirectory: true).path)
             }
         }
 
@@ -490,7 +491,7 @@ final class TorrentEpisodeIndexPublisher {
             guard normalizedTitle(URL(fileURLWithPath: path).lastPathComponent) == expectedKey,
                   isWithin(path, root: base.path),
                   videos.allSatisfy({ video in
-                      let absolute = download.appendingPathComponent(video.name).standardizedFileURL.path
+                      let absolute = download.appendingPathComponent(video.name, isDirectory: false).path
                       return isWithin(absolute, root: path)
                   }),
                   let localURL = TorrentThumbnailFolderLink.directoryURL(remoteRoot: remoteRoot,
