@@ -54,7 +54,7 @@ struct TorrentListView: View {
     @AppStorage("GlassList.enableIconView") private var enableIconView = false
     @AppStorage("GlassList.enableCompactView") private var enableCompactView = false
     @State private var displayedPresentation: TorrentViewPresentation?
-    @State private var viewModeTransition = TorrentViewModeTransition()
+    @State private var viewport = TorrentListViewport()
     private var requestedPresentation: TorrentViewPresentation {
         .requested(grid: storedGrid, iconsEnabled: enableIconView, compactEnabled: enableCompactView, size: storedDensityLevel)
     }
@@ -69,7 +69,6 @@ struct TorrentListView: View {
     }
     @State private var retryFailure: RetryFailure?
     @State private var columnWidth: CGFloat = 0
-    @State private var stickyHeaders = TorrentStickyHeaders()
     @AppearanceStorage("GlassList.headerFadeStrengthLight") private var headerFadeStrengthLight = UserDefaults.standard.object(forKey: "GlassList.headerFadeStrength") as? Double ?? 0.75
     @AppearanceStorage("GlassList.headerFadeStrengthDark") private var headerFadeStrengthDark = UserDefaults.standard.object(forKey: "GlassList.headerFadeStrength") as? Double ?? 0.75
     @AppearanceStorage("GlassList.headerFadeReach") private var headerFadeReach = 48.0
@@ -86,9 +85,6 @@ struct TorrentListView: View {
             titleIn: headerTitleIn, titleOut: headerTitleOut, pushLead: headerPushLead,
             color: HeaderFadeColor.decode(colorScheme == .dark ? headerFadeColorDark : headerFadeColorLight))
     }
-    @State private var elevationController = TorrentListElevationController()
-    @State private var folderMotion = TorrentFolderMotion()
-    @State private var artworkPreloader = TorrentArtworkPreloader()
     @State private var reorderingIDs: Set<String> = []
     @State private var swipingRowID: String?
     @State private var searchPresented = false
@@ -160,16 +156,16 @@ struct TorrentListView: View {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: densityLevel == 0 ? 112 : densityLevel == 2 ? 160 : 136))], spacing: 8) {
                                     ForEach(section.drafts) { draft in
                                         draftRow(for: draft, columns: columns)
-                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewModeTransition, id: draft.listID, mode: currentMode))
+                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewport.transition, id: draft.listID, mode: currentMode))
                                     }
                                     ForEach(section.rows) { row in
                                         liveRow(for: row).onTapGesture { selection = row.id }.id(row.id)
-                                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewModeTransition, id: row.id, mode: currentMode))
+                                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewport.transition, id: row.id, mode: currentMode))
                                             .moveDisabled(rowIsAdding(row) || !rowUsesManualOrder(row))
                                             .onScrollVisibilityChange(threshold: 0.1) { visible in
                                                 guard visible,
                                                       let index = layout.rowIndices[row.id] else { return }
-                                                artworkPreloader.prefetchAround(index)
+                                                viewport.artwork.prefetchAround(index)
                                             }
                                     }.reorderable(collectionID: section.id)
                                 }
@@ -208,7 +204,7 @@ struct TorrentListView: View {
                     VStack(alignment: .leading, spacing: 0) {
                     switch entry {
                     case let .header(section):
-                        TorrentStickyTitle(title: section.title, id: section.id, rowIndex: (headerPositions[section.id] ?? 0), inset: leftPadding + 16, controller: stickyHeaders)
+                        TorrentStickyTitle(title: section.title, id: section.id, rowIndex: (headerPositions[section.id] ?? 0), inset: leftPadding + 16, controller: viewport.headers)
                             .overlay(alignment: .trailing) {
                                 if (headerPositions[section.id] ?? 0) == 0 {
                                     GlassPillButton(iconOnly: true) {
@@ -229,14 +225,14 @@ struct TorrentListView: View {
                                 beforeFirst: initialPadding, betweenSections: sectionSpacing, belowHeader: headerBottomPadding))
                     case let .draft(draft):
                         draftRow(for: draft, columns: columns)
-                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewModeTransition, id: draft.listID, mode: currentMode))
+                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewport.transition, id: draft.listID, mode: currentMode))
                             .listRowBackground(Color.clear)
                             .focusEffectDisabled()
                             .accessibilityElement(children: .contain)
                             .moveDisabled(true)
                     case let .torrent(row):
                         liveRow(for: row)
-                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewModeTransition, id: row.id, mode: currentMode))
+                            .environment(\.torrentArtworkTransition, TorrentArtworkTransitionContext(owner: viewport.transition, id: row.id, mode: currentMode))
                             .listRowBackground(Color.clear)
                             .listItemTint(.monochrome)
                             .tag(row.id)
@@ -268,7 +264,7 @@ struct TorrentListView: View {
                 }
                     .listRowBackground(Color.clear)
             }
-            .environment(artworkPreloader.activity)
+            .environment(viewport.artwork.activity)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(listSurface)
@@ -286,8 +282,8 @@ struct TorrentListView: View {
             .glassScrollEdges(.sectionTitles)
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaBar(edge: .top, spacing: 0) {
-                TorrentHeaderSurface(controller: stickyHeaders)
-                    .frame(height: stickyHeaders.titleHeight)
+                TorrentHeaderSurface(controller: viewport.headers)
+                    .frame(height: viewport.headers.titleHeight)
                     .allowsHitTesting(false)
             }
             .glassSwipeActionsContainer()
@@ -298,27 +294,25 @@ struct TorrentListView: View {
             .background(listSurface)
             }
             }
-            .background { TorrentViewModeLayoutBarrier(owner: viewModeTransition, mode: currentMode,
-                revision: viewModeTransition.generation, contentIDs: Set(layout.nativeRowIDs.compactMap { $0 })) }
-            .overlay { TorrentViewModeViewport(owner: viewModeTransition).allowsHitTesting(false) }
+            .background { TorrentViewModeLayoutBarrier(owner: viewport.transition, mode: currentMode,
+                revision: viewport.transition.generation, contentIDs: Set(layout.nativeRowIDs.compactMap { $0 })) }
+            .overlay { TorrentViewModeViewport(owner: viewport.transition).allowsHitTesting(false) }
             .onAppear { if displayedPresentation == nil { displayedPresentation = requestedPresentation } }
             .onChange(of: requestedPresentation) { _, presentation in
-                artworkPreloader.activity.reset()
-                viewModeTransition.prepare(to: presentation.mode, selection: selection,
-                    reduceMotion: accessibilityReduceMotion, destinationIDs: Set(layout.nativeRowIDs.compactMap { $0 }))
+                viewport.prepare(presentation.mode, selection: selection, reduceMotion: accessibilityReduceMotion,
+                                 layout: layout)
                 var transaction = Transaction(); transaction.disablesAnimations = true
                 withTransaction(transaction) { displayedPresentation = presentation }
             }
             .task(id: currentPresentation) {
-                guard viewModeTransition.pending else { return }
+                guard viewport.transition.pending else { return }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                if let anchor = viewModeTransition.scrollAnchor { scrollProxy.scrollTo(anchor, anchor: .top) }
+                if let anchor = viewport.transition.scrollAnchor { scrollProxy.scrollTo(anchor, anchor: .top) }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                viewModeTransition.didSubmitScrollRestoration()
+                viewport.transition.didSubmitScrollRestoration()
             }
-            .onDisappear { viewModeTransition.cancel() }
         }
         .alert(glassText("Couldn’t Add Torrent"), isPresented: Binding(
             get: { retryFailure != nil }, set: { if !$0 { retryFailure = nil } }
@@ -337,12 +331,7 @@ struct TorrentListView: View {
         }
         .onAppear {
             presentation.setDrafts(drafts, animated: false, reduceMotion: accessibilityReduceMotion)
-            stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
-            elevationController.observeTable { table in
-                stickyHeaders.attach(table)
-                folderMotion.attach(table)
-                artworkPreloader.attach(table, transition: viewModeTransition)
-            }
+            viewport.headers.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
         }
         .task {
             try? await Task.sleep(for: .milliseconds(180))
@@ -357,19 +346,19 @@ struct TorrentListView: View {
             }
         }
         .background {
-            TorrentArtworkPrefetchObserver(entries: entries, localSourceID: model.localSourceID, preloader: artworkPreloader)
+            TorrentArtworkPrefetchObserver(entries: entries, localSourceID: model.localSourceID, preloader: viewport.artwork)
         }
-        .onChange(of: lowercaseTitles) { _, _ in stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
+        .onChange(of: lowercaseTitles) { _, _ in viewport.headers.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
         .onChange(of: drafts) { _, drafts in
             presentation.setDrafts(drafts, animated: true, reduceMotion: accessibilityReduceMotion)
-            stickyHeaders.configure(presentation.layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
+            viewport.headers.configure(presentation.layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
             reconcileSelection()
         }
-        .onChange(of: leftPadding) { _, _ in stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
-        .onChange(of: headerAppearance, initial: true) { _, appearance in stickyHeaders.configureAppearance(appearance) }
+        .onChange(of: leftPadding) { _, _ in viewport.headers.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
+        .onChange(of: headerAppearance, initial: true) { _, appearance in viewport.headers.configureAppearance(appearance) }
         .onChange(of: entries.map(\.id)) { _, _ in
-            elevationController.scheduleRefresh()
-            stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
+            viewport.selection.scheduleRefresh()
+            viewport.headers.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
         }
         .task(id: columnWidth) {
             guard !paddingIsPermanent, columnWidth > 0 else { return }
@@ -400,39 +389,46 @@ struct TorrentListView: View {
             if isSample { searchPresented = false; searchText = "" }
         }
         .glassMotion(.control, value: searchPresented)
-        .onKeyPress(.escape) { guard searchPresented else { return .ignored }; searchPresented = false; searchText = ""; return .handled }
+        // SwiftUI propagates key handlers into the hosted sticky titles.
+        // Keep the library and its viewport out of their environment.
+        .onKeyPress(.escape) { [shown = $searchPresented, text = $searchText] in
+            guard shown.wrappedValue else { return .ignored }
+            shown.wrappedValue = false
+            text.wrappedValue = ""
+            return .handled
+        }
         .onDragSessionUpdated { session in
             switch session.phase {
             case .initial, .active:
                 let dragged = Set(session.draggedItemIDs(for: String.self))
                 if reorderingIDs != dragged, !dragged.isEmpty { GlassHaptics.perform(.drag) }
-                if !dragged.isEmpty { viewModeTransition.cancel() }
+                if !dragged.isEmpty { viewport.transition.cancel() }
                 reorderingIDs = dragged
-                elevationController.setReordering(!reorderingIDs.isEmpty)
+                viewport.selection.setReordering(!reorderingIDs.isEmpty)
                 TorrentInternalDragState.active = !reorderingIDs.isEmpty
             case .ended, .dataTransferCompleted:
                 reorderingIDs = []
                 TorrentInternalDragState.active = false
-                elevationController.setReordering(false)
+                viewport.selection.setReordering(false)
             @unknown default: break
             }
         }
-        .onDisappear { reorderingIDs = []; elevationController.setReordering(false); elevationController.detach(); stickyHeaders.detach(); folderMotion.detach(); artworkPreloader.detach() }
-        .onChange(of: grid) { _, value in if value { elevationController.detach(); stickyHeaders.detach(); folderMotion.detach(); artworkPreloader.detach() } }
+        .onDisappear { reorderingIDs = []; viewport.close() }
+        .onChange(of: grid) { _, value in if value { viewport.detachTable() } }
         .onChange(of: shadowSettings, initial: true) { _, settings in
-            elevationController.configure(settings)
+            viewport.selection.configure(settings)
         }
-        .onChange(of: cardGeometry, initial: true) { _, geometry in elevationController.configureGeometry(geometry) }
+        .onChange(of: cardGeometry, initial: true) { _, geometry in viewport.selection.configureGeometry(geometry) }
         .onChange(of: swipingRowID) { _, id in
-            if id != nil { viewModeTransition.cancel() }
-            elevationController.setSwiping(id)
+            if id != nil { viewport.transition.cancel() }
+            viewport.selection.setSwiping(id)
         }
         .onChange(of: TorrentSelectionTarget(id: selection, row: selection.flatMap { layout.rowIndices[$0] },
             rowCount: layout.nativeRowIDs.count), initial: true) { _, target in
-            elevationController.setSelection(target)
+            viewport.selection.setSelection(target)
         }
         .onChange(of: [listRowHeight, initialPadding, sectionSpacing, headerBottomPadding]) {
-            elevationController.scheduleRefresh()
+            viewport.selection.scheduleRefresh()
         }
         .onPreferenceChange(TorrentListColumnWidthKey.self) { width in
             columnWidth = width
@@ -446,8 +442,8 @@ struct TorrentListView: View {
                 animated: hasRowIdentityChanges
             )
         }
-        .onKeyPress(.delete, phases: [.down]) { keyPress in
-            guard let selection, layout.rowIndices[selection] != nil else { return .ignored }
+        .onKeyPress(.delete, phases: [.down]) { [selected = $selection, weak presentation, removeSelected] keyPress in
+            guard let id = selected.wrappedValue, presentation?.layout.rowIndices[id] != nil else { return .ignored }
             removeSelected(keyPress.modifiers.contains(.command))
             return .handled
         }
@@ -507,7 +503,7 @@ struct TorrentListView: View {
                 .modifier(TorrentListRowChrome(isSelected: selection == draft.listID,
                     isReordering: false, isSwiping: swipingRowID == draft.listID, grid: grid,
                     rowHeight: listRowHeight, artworkOverflow: columns.showsArtwork && !grid ? TorrentIconPose.leadingOverflow : 0,
-                    elevationController: elevationController, select: { selection = draft.listID }))
+                    elevationController: viewport.selection, select: { selection = draft.listID }))
                 .padding(.leading, grid ? 0 : leftPadding + TorrentRowColumns.horizontalInset)
                 .padding(.trailing, grid ? 0 : rightPadding + TorrentRowColumns.horizontalInset)
         }
@@ -523,10 +519,10 @@ struct TorrentListView: View {
             rightPadding: grid ? 0 : rightPadding,
             grid: grid,
             rowHeight: listRowHeight,
-            folderMotion: folderMotion,
+            folderMotion: viewport.folders,
             folderIDs: row.groupMemberIDs.map { Array($0.prefix(4)) } ?? [],
             folderID: presentation.movingFolderIDs.contains(row.id) ? row.id : nil,
-            elevationController: elevationController,
+            elevationController: viewport.selection,
             fileAction: { performFileAction(for: row, action: $0) },
             density: density,
             model: model,
@@ -599,7 +595,7 @@ struct TorrentListView: View {
     }
 
     private func toggleAutoGroup(_ row: TorrentListRowPresentation) {
-        viewModeTransition.cancel()
+        viewport.transition.cancel()
         guard let memberIDs = row.groupMemberIDs else { return }
         // Selection and expansion begin in the same event; neither waits for the other's animation.
         selection = row.id
@@ -607,7 +603,7 @@ struct TorrentListView: View {
             self.selection = row.id
         }
         if !grid && density.showsIcon {
-            folderMotion.prepare(groupID: row.id, members: memberIDs,
+            viewport.folders.prepare(groupID: row.id, members: memberIDs,
                 expanding: row.groupIsExpanded != true, inset: leftPadding + 16,
                 indices: presentation.layout.rowIndices, reduceMotion: accessibilityReduceMotion)
         }
@@ -617,7 +613,7 @@ struct TorrentListView: View {
             pendingRenameNames: pendingRenameNames,
             reduceMotion: accessibilityReduceMotion
         )
-        folderMotion.animateAfterLayout(indices: presentation.layout.rowIndices,
+        viewport.folders.animateAfterLayout(indices: presentation.layout.rowIndices,
             expectedRows: presentation.layout.nativeRowIDs.count)
         reconcileSelection()
     }

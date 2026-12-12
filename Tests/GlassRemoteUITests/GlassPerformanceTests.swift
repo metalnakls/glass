@@ -53,44 +53,13 @@ struct GlassPerformanceTests {
         return info.resident_size
     }
 
-    @MainActor @Observable final class Selection { var id: String? }
-
     @Test func library() async throws {
-        _ = NSApplication.shared
-        let sample = TorrentTestSessionState()
-        let model = sample.model
-        let records = (0..<250).map { id in
-            TorrentRecord(TorrentSummary(id: id, hashString: "fixture-\(id)", name: "Movie \(id).mkv", status: 0,
-                percentDone: id < 100 ? 0.5 : 1, rateDownload: 0, rateUpload: 0, sizeWhenDone: 100,
-                leftUntilDone: id < 100 ? 50 : 0, eta: -1, uploadRatio: 0, peersConnected: nil, downloadDir: nil),
-                sourceID: model.localSourceID)
+        try await withLibrary { host, table, scroll, selection, _ in
+            try await measureLibrary(host, table, scroll, selection)
         }
-        let selection = Selection()
-        let presentation = TorrentListPresentationModel()
-        let list = TorrentListView(model: model, platformIntegration: UnavailableGlassPlatformIntegration.shared,
-            records: records, drafts: [], structureRevision: 1, pendingRenameNames: [:], pendingRenameOldNames: [:],
-            selection: Binding(get: { selection.id }, set: { selection.id = $0 }), presentation: presentation,
-            revealSelectionToken: UUID(), remove: { _, _, _ in }, removeSelected: { _ in },
-            reportCompletionVisibility: { _, _, _ in })
-        let window = NSWindow(contentRect: .init(x: -2500, y: -2500, width: 680, height: 540),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        let host = NSHostingView(rootView: list)
-        window.contentView = host
-        func findTable(_ view: NSView) -> NSTableView? {
-            if let table = view as? NSTableView { return table }
-            for child in view.subviews { if let table = findTable(child) { return table } }
-            return nil
-        }
-        for _ in 0..<100 {
-            host.layoutSubtreeIfNeeded()
-            if let table = findTable(host), table.numberOfRows >= records.count { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let table = try #require(findTable(host))
-        try #require(table.numberOfRows >= records.count)
-        let scroll = try #require(table.enclosingScrollView)
+    }
+
+    private func measureLibrary(_ host: NSView, _ table: NSTableView, _ scroll: NSScrollView, _ selection: LibrarySelection) async throws {
         let clip = scroll.contentView
         let origin = clip.bounds.origin
         if ProcessInfo.processInfo.environment["GLASS_FAST_SCROLL"] == "1" {
@@ -208,5 +177,105 @@ struct InspectorPresentationTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(model.selectedTorrentDetails?.files.count == 3)
+    }
+}
+
+@MainActor @Observable private final class LibrarySelection { var id: String? }
+
+@MainActor
+private func withLibrary(_ exercise: @MainActor (NSView, NSTableView, NSScrollView, LibrarySelection, TorrentListPresentationModel) async throws -> Void) async throws {
+    _ = NSApplication.shared
+    let sample = TorrentTestSessionState()
+    let model = sample.model
+    let records = (0..<250).map { id in
+        TorrentRecord(TorrentSummary(id: id, hashString: "fixture-\(id)", name: "Movie \(id).mkv", status: 0,
+            percentDone: id < 100 ? 0.5 : 1, rateDownload: 0, rateUpload: 0, sizeWhenDone: 100,
+            leftUntilDone: id < 100 ? 50 : 0, eta: -1, uploadRatio: 0, peersConnected: nil, downloadDir: nil),
+            sourceID: model.localSourceID)
+    }
+    let selection = LibrarySelection()
+    let presentation = TorrentListPresentationModel()
+    let list = TorrentListView(model: model, platformIntegration: UnavailableGlassPlatformIntegration.shared,
+        records: records, drafts: [], structureRevision: 1, pendingRenameNames: [:], pendingRenameOldNames: [:],
+        selection: Binding(get: { selection.id }, set: { selection.id = $0 }), presentation: presentation,
+        revealSelectionToken: UUID(), remove: { _, _, _ in },
+        // Like GlassRootView, the owner of the Delete action also owns the presentation.
+        removeSelected: { _ in _ = presentation.rows },
+        reportCompletionVisibility: { _, _, _ in })
+    let window = NSWindow(contentRect: .init(x: -2500, y: -2500, width: 680, height: 540),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: list)
+    defer { window.contentView = nil; window.close() }
+    window.contentView = host
+    func findTable(_ view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView { return table }
+        for child in view.subviews { if let table = findTable(child) { return table } }
+        return nil
+    }
+    for _ in 0..<100 {
+        host.layoutSubtreeIfNeeded()
+        if let table = findTable(host), table.numberOfRows >= records.count { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let table = try #require(findTable(host))
+    try #require(table.numberOfRows >= records.count)
+    let scroll = try #require(table.enclosingScrollView)
+    try await exercise(host, table, scroll, selection, presentation)
+}
+
+@MainActor
+struct LibraryLifecycleTests {
+    @Test func flingAndClose() async throws {
+        weak var oldHost: NSView?
+        weak var oldTable: NSTableView?
+        weak var oldWindow: NSWindow?
+        weak var retained: TorrentListPresentationModel?
+        try await withLibrary { host, table, scroll, _, presentation in
+            retained = presentation
+            oldHost = host
+            oldTable = table
+            oldWindow = host.window
+            let clip = scroll.contentView
+            let origin = clip.bounds.origin
+            func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+                if let match = view as? T { return match }
+                for child in view.subviews { if let match = find(type, in: child) { return match } }
+                return nil
+            }
+            func move(_ y: CGFloat) {
+                clip.scroll(to: CGPoint(x: origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+                host.layoutSubtreeIfNeeded()
+            }
+            let surface = try #require(find(HeaderViewportSurface.self, in: host))
+            let effect = try #require(find(NSVisualEffectView.self, in: surface))
+            move(origin.y + 420)
+            #expect(!effect.isHidden)
+            move(origin.y + 840)
+            move(origin.y)
+            #expect(effect.isHidden)
+            #expect(clip.bounds.origin == origin)
+            func visibleArtwork() -> Bool {
+                let rows = table.rows(in: table.visibleRect)
+                guard rows.location != NSNotFound, rows.length > 2,
+                      let row = table.rowView(atRow: rows.location + 2, makeIfNecessary: false) else { return false }
+                return find(ArtworkAnchorView.self, in: row) != nil
+            }
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(10))
+                host.layoutSubtreeIfNeeded()
+                if visibleArtwork() { break }
+            }
+            #expect(visibleArtwork())
+        }
+        for _ in 0..<100 {
+            if retained == nil, oldHost == nil, oldTable == nil, oldWindow == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(oldHost == nil)
+        #expect(oldTable == nil)
+        #expect(oldWindow == nil)
+        #expect(retained == nil)
     }
 }

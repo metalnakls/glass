@@ -370,6 +370,17 @@ and depth while each refresh supplies current file telemetry.
 estimated history budget. Pressure discards history without removing the
 displayed snapshot.
 
+`TorrentListViewport` owns the native table connections for selection, sticky
+headers, folder motion and artwork. The selection controller reports a new
+table through a weak callback. Capturing the SwiftUI list here would keep its
+records alive. SwiftUI also passes keyboard handlers to the hosted sticky
+titles. Escape captures the search bindings and Delete checks the live row
+through a weak presentation reference. Neither handler captures the list.
+
+Switching to the grid detaches the table while the active
+transition finishes moving artwork. Leaving the list cancels the transition
+and clears reorder state before detaching.
+
 `TorrentArtworkPreloader` reads the buffered viewport from stable records.
 Realized artwork rows resolve completed folder names through a serial file-list
 queue. Direct video names do not need that request. Group folder flights retain
