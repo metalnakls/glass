@@ -44,3 +44,9 @@ Installation retains the existing app wrapper and a verified previous backup, th
 replaces the bundle contents before copying the signed build. This removes obsolete
 resources that otherwise survive a merge and invalidate the signature. Installer
 fixture tests cover stale-resource removal and rollback after a failed copy.
+
+During scrolling, adjacent visibility reports share a pending acknowledgement
+batch. The batch retains the union of keys actually seen, including rows that
+leave before the system query begins. A delivery, reset or other serialized
+operation closes that batch. Leaving the viewport removes the owner without
+another system query. Activation still checks all currently visible owners.

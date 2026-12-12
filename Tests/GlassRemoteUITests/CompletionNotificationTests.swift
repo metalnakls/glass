@@ -7,6 +7,21 @@ import Testing
 
 @MainActor @Suite("Completion notifications", .serialized)
 struct CompletionNotificationTests {
+    @MainActor @Test func fastScrollBatchesOnlyAdjacentVisibilityEvents() async {
+        let queue = CompletionOperations()
+        var batches: [Set<String>] = []
+        func visible(_ keys: Set<String>) {
+            queue.acknowledge(keys) { batches.append($0) }
+        }
+        for index in 0..<100 { visible(["local:\(index)", "remote:1"]) }
+        queue.serialize { batches.append(["delivery"]) }
+        visible(["remote:2"])
+        visible([])
+        await queue.finish()
+        let first = Set((0..<100).map { "local:\($0)" }).union(["remote:1"])
+        #expect(batches == [first, ["delivery"], ["remote:2"]])
+    }
+
     @Test("notification titles preserve case and use the list's extension policy")
     func titles() {
         #expect(GlassCompletionNotificationCenter.title(name: "My Movie.MKV", displayName: "My Movie.MKV", fileCount: 1, showsExtensions: false) == "My Movie")

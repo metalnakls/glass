@@ -4,6 +4,37 @@ import OSLog
 import SwiftUI
 import UserNotifications
 
+/// Keep the original order of delivery, reset and acknowledgement. Adjacent
+/// viewport changes can share a single system query until that query starts.
+@MainActor
+final class CompletionOperations {
+    private final class Batch {
+        var keys: Set<String>
+        init(_ keys: Set<String>) { self.keys = keys }
+    }
+    private var pending: Batch?
+    private var operation: Task<Void, Never>?
+
+    func serialize(_ work: @escaping @MainActor () async -> Void) {
+        pending = nil
+        let previous = operation
+        operation = Task { await previous?.value; await work() }
+    }
+
+    func acknowledge(_ keys: Set<String>, perform: @escaping @MainActor (Set<String>) async -> Void) {
+        guard !keys.isEmpty else { return }
+        if let pending { pending.keys.formUnion(keys); return }
+        let batch = Batch(keys)
+        serialize { [weak self] in
+            if self?.pending === batch { self?.pending = nil }
+            await perform(batch.keys)
+        }
+        pending = batch
+    }
+
+    func finish() async { await operation?.value }
+}
+
 /// Completion delivery and per-download acknowledgement share one owner in the
 /// foreground app and worker. Read acknowledgements survive Notification Center replay.
 @MainActor
@@ -17,7 +48,7 @@ public final class GlassCompletionNotificationCenter: NSObject, TorrentCompletio
     private var didRequestAuthorization = false
     private var configured = false
     private var visibleRows: [UUID: Set<String>] = [:]
-    private var operation: Task<Void, Never>?
+    private let operations = CompletionOperations()
 
     public func configure() {
         guard !configured else { return }
@@ -112,19 +143,26 @@ public final class GlassCompletionNotificationCenter: NSObject, TorrentCompletio
 
     func setVisible(_ keys: Set<String>, owner: UUID, visible: Bool) {
         configure()
-        visibleRows[owner] = visible ? keys : nil
-        acknowledgeVisible()
+        guard visible else { visibleRows[owner] = nil; return }
+        guard visibleRows[owner] != keys else { return }
+        visibleRows[owner] = keys
+        if mainWindowActive { acknowledge(keys) }
     }
 
-    private var activeVisibleKeys: Set<String> {
-        guard NSApp?.isActive == true, NSApp?.keyWindow?.isVisible == true,
-              NSApp?.keyWindow?.title == "Glass", NSApp?.keyWindow?.isMiniaturized == false else { return [] }
-        return Set(visibleRows.values.flatMap { $0 })
+    private var mainWindowActive: Bool {
+        guard NSApp?.isActive == true, let window = NSApp?.keyWindow else { return false }
+        return window.isVisible && window.title == "Glass" && !window.isMiniaturized
     }
-    @objc private func acknowledgeVisible() {
-        let keys = activeVisibleKeys
-        guard !keys.isEmpty else { return }
-        serialize { await self.remove(keys: keys); await self.updateBadge() }
+    private var activeVisibleKeys: Set<String> {
+        mainWindowActive ? Set(visibleRows.values.flatMap { $0 }) : []
+    }
+    @objc private func acknowledgeVisible() { acknowledge(activeVisibleKeys) }
+
+    private func acknowledge(_ keys: Set<String>) {
+        operations.acknowledge(keys) { keys in
+            await self.remove(keys: keys)
+            await self.updateBadge()
+        }
     }
     nonisolated static func key(_ payload: [AnyHashable: Any]) -> String? {
         guard let source = payload["sourceID"] as? String,
@@ -135,6 +173,7 @@ public final class GlassCompletionNotificationCenter: NSObject, TorrentCompletio
         guard !keys.isEmpty else { return }
         let notifications = await center.deliveredNotifications()
         let ids = Self.identifiersToClear(requests: notifications.map(\.request), keys: keys, excluding: excluding)
+        guard !ids.isEmpty else { return }
         acknowledgements.acknowledge(notifications.map(\.request).filter { ids.contains($0.identifier) })
         center.removeDeliveredNotifications(withIdentifiers: ids)
         center.removePendingNotificationRequests(withIdentifiers: ids)
@@ -163,8 +202,7 @@ public final class GlassCompletionNotificationCenter: NSObject, TorrentCompletio
         try? await center.setBadgeCount(count)
     }
     private func serialize(_ work: @escaping @MainActor () async -> Void) {
-        let previous = operation
-        operation = Task { await previous?.value; await work() }
+        operations.serialize(work)
     }
 
     public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
