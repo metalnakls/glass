@@ -484,6 +484,9 @@ public final class RemoteAppModel {
     @ObservationIgnored private var providersBySourceID: [UUID: any TorrentProvider] = [:]
     @ObservationIgnored private var refreshTasksBySourceID: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshRequestedWhileInProgress: Set<UUID> = []
+    // Submit writes in main-actor order. Explicit durability barriers share the queue.
+    private let cacheWriter = DispatchQueue(label: "Glass.torrent-cache", qos: .utility)
+    @ObservationIgnored private var cacheWriteGeneration = 0
     @ObservationIgnored private var torrentCachePersistenceTask: Task<Void, Never>?
     @ObservationIgnored private var commandRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var pendingCommandRefreshSourceID: UUID?
@@ -740,19 +743,34 @@ public final class RemoteAppModel {
             let snapshot = try await provider.fetchSnapshot()
             guard !Task.isCancelled, sources.contains(where: { $0 === state }) else { return }
             refreshFailures[sourceID] = nil
-            let previouslyPresentHashes = Set(state.records.filter { !$0.isAdding }.map(\.hashString))
-            let mergedTorrents: [TorrentSummary]
+            let unchanged: Bool
+            let cacheRecords: [TorrentSummary]?
             switch snapshot.torrentUpdate {
             case let .full(incoming):
+                let previous = Set(state.records.lazy.filter { !$0.isAdding }.map(\.hashString))
                 pruneTorrentDisplayNames(sourceID: sourceID, keeping: Set(incoming.map { Self.recordIdentity(for: $0, sourceID: sourceID) }))
-                mergedTorrents = TorrentListMerger.merge(existing: state.records.map(\.summary), incoming: incoming)
-                replaceTorrentRecords(with: mergedTorrents, sourceID: sourceID)
+                let merged = TorrentListMerger.merge(existing: state.records.map(\.summary), incoming: incoming)
+                replaceTorrentRecords(with: merged, sourceID: sourceID)
+                stopWatching(sourceID: sourceID, hashStrings: previous.subtracting(merged.map(\.hashString)))
+                watchIncompleteTorrents(merged, sourceID: sourceID)
+                unchanged = false
+                cacheRecords = state.records.map(\.summary)
             case let .delta(changed, removedIDs):
-                mergedTorrents = applyTorrentDelta(changed: changed, removedIDs: removedIDs, sourceID: sourceID)
+                unchanged = changed.isEmpty && removedIDs.isEmpty && state.hasRefreshed
+                if unchanged {
+                    cacheRecords = nil
+                    reconcilePendingAdditions()
+                } else {
+                    let removed = Set(removedIDs)
+                    let oldHashes = removed.isEmpty ? [] : state.records.filter { removed.contains($0.summary.id) }.map(\.hashString)
+                    let merged = applyTorrentDelta(changed: changed, removedIDs: removedIDs, sourceID: sourceID)
+                    if !oldHashes.isEmpty {
+                        stopWatching(sourceID: sourceID, hashStrings: Set(oldHashes).subtracting(merged.map(\.hashString)))
+                    }
+                    watchIncompleteTorrents(state.hasRefreshed ? changed : merged, sourceID: sourceID)
+                    cacheRecords = merged
+                }
             }
-            let presentHashes = Set(mergedTorrents.map(\.hashString))
-            stopWatching(sourceID: sourceID, hashStrings: previouslyPresentHashes.subtracting(presentHashes))
-            watchIncompleteTorrents(mergedTorrents, sourceID: sourceID)
             if state.stats != snapshot.stats { state.stats = snapshot.stats }
             if serverFreeSpace[sourceID] != snapshot.freeSpace { serverFreeSpace[sourceID] = snapshot.freeSpace }
             state.hasRefreshed = true
@@ -762,9 +780,11 @@ public final class RemoteAppModel {
             if pendingQueueOrders[sourceID] != nil {
                 startQueueOrderSync(sourceID: sourceID, provider: provider)
             }
-            // `mergedTorrents` retains full-poll server order. Cache the
-            // reconciled source records so a stale poll cannot undo local order.
-            updateTorrentCache(state.records.map(\.summary), for: sourceID)
+            // Empty deltas still service details, retries and hourly expiry.
+            if !unchanged || torrentCache[sourceID]?.pendingQueueOrder != pendingQueueOrders[sourceID]
+                || Date().timeIntervalSince(torrentCache[sourceID]?.refreshedAt ?? .distantPast) >= 3600 {
+                updateTorrentCache(cacheRecords ?? state.records.map(\.summary), for: sourceID)
+            }
             for pending in pendingAdditions where pending.entry.sourceID == sourceID &&
                 pending.entry.startPaused == true && pending.entry.dataRequeue == nil &&
                 pending.entry.fileNameRepair != true && additionTasks[pending.id] == nil &&
@@ -772,7 +792,7 @@ public final class RemoteAppModel {
                 lastOfflineRetry[pending.id] = Date()
                 Task { _ = await retryTorrentAddition(pending.id) }
             }
-            yinaEpisodePublisher?(sourceID, state.records, sourceID == localSourceID, nil)
+            if !unchanged { yinaEpisodePublisher?(sourceID, state.records, sourceID == localSourceID, nil) }
             await refreshVisibleTorrentDetailsAfterListRefresh(sourceID: sourceID, provider: provider)
         } catch {
             guard !(error is CancellationError), sources.contains(where: { $0 === state }) else { return }
@@ -821,8 +841,7 @@ public final class RemoteAppModel {
     public func setApplicationActive(_ isActive: Bool) {
         isApplicationActive = isActive
         if !isActive, torrentCachePersistenceTask != nil {
-            // A short session must not lose the list it just refreshed.
-            persistTorrentCache()
+            enqueueTorrentCacheWrite()
         }
     }
 
@@ -1388,6 +1407,24 @@ public final class RemoteAppModel {
         return details
     }
 
+    private struct FileRequest: Hashable {
+        let sourceID: UUID
+        let hash: String
+    }
+    @ObservationIgnored private var fileRequests: [FileRequest: (id: UUID, task: Task<TorrentDetails, Error>)] = [:]
+
+    /// Only overlap live reads. A forced refresh after an edit starts a new generation.
+    private func readFiles(hash: String, sourceID: UUID, provider: any TorrentProvider, force: Bool = false) async throws -> TorrentDetails {
+        try Task.checkCancellation()
+        let key = FileRequest(sourceID: sourceID, hash: hash)
+        if !force, let request = fileRequests[key] { return try await request.task.value }
+        let id = UUID()
+        let task = Task { try await provider.fetchTorrentFiles(hashString: hash) }
+        fileRequests[key] = (id, task)
+        defer { if fileRequests[key]?.id == id { fileRequests[key] = nil } }
+        return try await task.value
+    }
+
     /// Files for one torrent, independent of the inspector selection.
     ///
     /// Artwork resolution reads this off the viewport path, so it must never populate or clear
@@ -1395,7 +1432,7 @@ public final class RemoteAppModel {
     public func fetchFilesOnly(hashString: String, sourceID requestedSourceID: UUID? = nil) async throws -> [TorrentFile] {
         let sourceID = requestedSourceID ?? selectedSourceID
         let provider = try self.provider(for: sourceID)
-        return try await provider.fetchTorrentFiles(hashString: hashString).files
+        return try await readFiles(hash: hashString, sourceID: sourceID, provider: provider).files
     }
 
     public func fetchDetails(
@@ -1463,7 +1500,7 @@ public final class RemoteAppModel {
             let task = Task {
                 switch section {
                 case .files:
-                    try await provider.fetchTorrentFiles(hashString: hashString)
+                    try await self.readFiles(hash: hashString, sourceID: sourceID, provider: provider, force: force)
                 case .peers:
                     try await provider.fetchTorrentPeers(hashString: hashString)
                 case .trackers:
@@ -1964,8 +2001,9 @@ public final class RemoteAppModel {
         while let desiredOrder = pendingQueueOrders[sourceID], !desiredOrder.isEmpty {
             let generation = queueOrderGenerations[sourceID] ?? 0
             let present = Set(state.records.map(\.hashString))
+            let desired = Set(desiredOrder)
             let orderedHashes = desiredOrder.filter { present.contains($0) }
-                + state.records.map(\.hashString).filter { !desiredOrder.contains($0) }
+                + state.records.map(\.hashString).filter { !desired.contains($0) }
             do {
                 for (position, hash) in orderedHashes.enumerated() {
                     guard (queueOrderGenerations[sourceID] ?? 0) == generation,
@@ -2222,7 +2260,8 @@ public final class RemoteAppModel {
         torrentCachePersistenceTask = nil
         do {
             let cache = torrentCache.values.sorted { $0.refreshedAt > $1.refreshedAt }
-            try profileStore.saveTorrentCache(cache)
+            cacheWriteGeneration &+= 1
+            try cacheWriter.sync { try profileStore.saveTorrentCache(cache) }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -2281,7 +2320,8 @@ public final class RemoteAppModel {
     public func shutdownLocalSession() async {
         isClosingLocalSession = true
         cancelRefresh(for: Self.localProfileID)
-        persistTorrentCache()
+        enqueueTorrentCacheWrite()
+        await waitForTorrentCacheWrites()
         if let provider = providersBySourceID[Self.localProfileID] as? LocalTorrentProvider {
             await provider.shutdown()
         }
@@ -2327,6 +2367,9 @@ public final class RemoteAppModel {
     }
 
     private func invalidateProvider(for sourceID: UUID) {
+        for key in fileRequests.keys where key.sourceID == sourceID {
+            fileRequests.removeValue(forKey: key)?.task.cancel()
+        }
         providersBySourceID[sourceID] = nil
     }
 
@@ -2537,8 +2580,7 @@ public final class RemoteAppModel {
 
         // Server queue telemetry must not move a card under the user's pointer.
         let incoming = Dictionary(uniqueKeysWithValues: updatedRecords.map { ($0.id, $0) })
-        let known = Set(state.records.map(\.id))
-        updatedRecords = state.records.compactMap { incoming[$0.id] } + updatedRecords.filter { !known.contains($0.id) }
+        updatedRecords = state.records.compactMap { incoming[$0.id] } + updatedRecords.filter { existingByIdentity[$0.id] == nil }
         if state.records.map(\.id) != updatedRecords.map(\.id) {
             state.records = updatedRecords
         }
@@ -2552,12 +2594,13 @@ public final class RemoteAppModel {
         let state = sourceState(for: sourceID)
         guard !changed.isEmpty || !removedIDs.isEmpty else { return state.records.map(\.summary) }
         let removedIDSet = Set(removedIDs)
-        var records = state.records.filter { !removedIDSet.contains($0.summary.id) }
+        var records = removedIDs.isEmpty ? state.records : state.records.filter { !removedIDSet.contains($0.summary.id) }
         var recordsByIdentity = Dictionary(
             records.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        var structureChanged = records.count != state.records.count
+        let removedRecords = records.count != state.records.count
+        var structureChanged = removedRecords
         if structureChanged { pruneTorrentDisplayNames(sourceID: sourceID, keeping: Set(records.map(\.id))) }
 
         for summary in changed {
@@ -2572,7 +2615,7 @@ public final class RemoteAppModel {
             }
         }
 
-        if state.records.map(\.id) != records.map(\.id) {
+        if removedRecords || state.records.count != records.count {
             state.records = records
         }
         if structureChanged {
@@ -2626,25 +2669,37 @@ public final class RemoteAppModel {
 
     private func scheduleTorrentCachePersistence() {
         guard torrentCachePersistenceTask == nil else { return }
-        let profileStore = profileStore
         torrentCachePersistenceTask = Task { [weak self] in
+            do { try await Task.sleep(for: Self.torrentCachePersistenceDelay) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.enqueueTorrentCacheWrite()
+        }
+    }
+
+    private func enqueueTorrentCacheWrite() {
+        torrentCachePersistenceTask?.cancel()
+        torrentCachePersistenceTask = nil
+        cacheWriteGeneration &+= 1
+        let generation = cacheWriteGeneration
+        let snapshot = torrentCache
+        cacheWriter.async { [profileStore, weak self] in
             do {
-                try await Task.sleep(for: Self.torrentCachePersistenceDelay)
+                try profileStore.saveTorrentCache(snapshot.values.sorted { $0.refreshedAt > $1.refreshedAt })
             } catch {
-                return
+                let message = error.localizedDescription
+                Task { @MainActor [weak self] in
+                    guard let self, self.cacheWriteGeneration == generation else { return }
+                    self.errorMessage = message
+                    if !self.isClosingLocalSession { self.scheduleTorrentCachePersistence() }
+                }
             }
-            guard !Task.isCancelled, let self else { return }
-            let cache = self.torrentCache.values.sorted { $0.refreshedAt > $1.refreshedAt }
-            do {
-                try await Task.detached(priority: .utility) {
-                    try profileStore.saveTorrentCache(cache)
-                }.value
-                self.torrentCachePersistenceTask = nil
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.errorMessage = error.localizedDescription
-                self.torrentCachePersistenceTask = nil
-            }
+        }
+    }
+
+    func waitForTorrentCacheWrites() async {
+        await withCheckedContinuation { continuation in
+            cacheWriter.async { continuation.resume() }
         }
     }
 

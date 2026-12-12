@@ -220,6 +220,49 @@ struct RemoteAppModelTests {
             == [2, 4, 8, 16, 32, 60, 60].map { Duration.seconds($0) })
     }
 
+    @Test("overlapping artwork and inspector requests share one read", .timeLimit(.minutes(1)))
+    func overlappingFileReads() async throws {
+        let profile = makeProfile(), client = StubRPCClient()
+        let model = makeModel(profile: profile, factory: StubRPCClientFactory { _ in client })
+        await model.refresh()
+        let torrent = try #require(model.torrents.first)
+        await model.loadDetails(for: torrent)
+        model.setVisibleTorrentDetailSections([.files], forHashString: torrent.hashString)
+        await client.pauseNextFileResponse()
+        let inspector = Task { await model.loadDetailSection(.files, forHashString: torrent.hashString) }
+        await client.waitForPausedFileResponse()
+        let release = Task { await client.releaseFileResponse() }
+        let artwork = try await model.fetchFilesOnly(hashString: torrent.hashString, sourceID: profile.id)
+        await release.value
+        await inspector.value
+        #expect(artwork == model.selectedTorrentDetails?.files)
+        #expect(await client.fetchTorrentFilesCount == 1)
+        _ = try await model.fetchFilesOnly(hashString: torrent.hashString, sourceID: profile.id)
+        #expect(await client.fetchTorrentFilesCount == 2)
+    }
+
+    @Test("an empty delta keeps the library and avoids rebuilding the episode index")
+    func idleDelta() async throws {
+        let profile = makeProfile(), client = StubRPCClient()
+        let model = makeModel(profile: profile, factory: StubRPCClientFactory { _ in client })
+        var publications = 0
+        model.setYinaEpisodePublisher { source, _, _, _ in
+            if source == profile.id { publications += 1 }
+        }
+        // Registration immediately delivers the existing source, before its first poll.
+        publications = 0
+        await model.refresh(sourceID: profile.id)
+        let first = try #require(model.torrentRecords.first)
+        await client.setRecentlyActiveUpdate(.delta(changed: [], removedIDs: []))
+        await model.refresh(sourceID: profile.id)
+        #expect(model.torrentRecords.first === first)
+        #expect(publications == 1)
+        await client.setRecentlyActiveUpdate(.delta(changed: [], removedIDs: [first.summary.id]))
+        await model.refresh(sourceID: profile.id)
+        #expect(model.torrentRecords.isEmpty)
+        #expect(publications == 2)
+    }
+
     @Test("unchanged refresh preserves the cache checkpoint")
     func unchangedCacheCheckpoint() async throws {
         let profile = makeProfile()
@@ -229,9 +272,11 @@ struct RemoteAppModelTests {
             rpcClientFactory: StubRPCClientFactory().make(config:))
         await model.refresh()
         model.setApplicationActive(false)
+        await model.waitForTorrentCacheWrites()
         let initial = try store.loadTorrentCache()
         await model.refresh()
         model.setApplicationActive(false)
+        await model.waitForTorrentCacheWrites()
         #expect(try store.loadTorrentCache() == initial)
         #expect(store.torrentCacheSaveCount == 1)
     }
@@ -660,6 +705,7 @@ struct RemoteAppModelTests {
         await client.setRecentlyActiveUpdate(.full(staleServerOrder))
         await model.refresh(sourceID: profile.id)
         model.setApplicationActive(false)
+        await model.waitForTorrentCacheWrites()
         #expect(try store.loadTorrentCache().first?.torrents.map(\.hashString) == ["hash-1", "hash-2"])
         let task = Task { await model.reorder(["hash-1"], before: [], sourceID: profile.id) }
         #expect(await client.waitForQueuePositionCall())
@@ -671,6 +717,7 @@ struct RemoteAppModelTests {
         await model.refresh(sourceID: profile.id)
         #expect(model.torrentRecords.map(\.hashString) == ["hash-2", "hash-1"])
         model.setApplicationActive(false)
+        await model.waitForTorrentCacheWrites()
         #expect(try store.loadTorrentCache().first?.torrents.map(\.hashString) == ["hash-2", "hash-1"])
 
         let restored = makeStoredModel()
