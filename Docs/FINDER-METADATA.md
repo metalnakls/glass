@@ -55,3 +55,8 @@ resolve the same inode. Import keeps one open descriptor while reading metainfo.
   fixtures on real shares; without it the SMB test does not access a share.
 - `Scripts/test-background-launch.sh` verifies the installed bundle identities and checks
   rename/icon work, unchanged torrent bytes and prohibited activation together.
+
+The main window retains attempt dates across activations. Finder metadata
+polling pauses while Glass is inactive and resumes on activation, sorting
+only due items before applying the per-source batch limit. This does not
+suspend completion notifications, YINA publication or the Downloads worker.

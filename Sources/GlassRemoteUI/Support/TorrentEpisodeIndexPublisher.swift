@@ -32,11 +32,14 @@ final class TorrentEpisodeIndexPublisher {
 
     private struct SourceWork {
         var candidates: [String: Candidate] = [:]
+        // Negative results matter too. Most library entries are not season packs.
+        var naming: [String: (name: String, season: TorrentSeasonDescriptor?)] = [:]
         var lastPublishedAt: [String: Date] = [:]
         var knownShows: [String: KnownShow] = [:]
         var demandCursor = 0
         var cursor = 0
         var task: Task<Void, Never>?
+        var taskID: UUID?
     }
 
     private struct KnownShow: Sendable {
@@ -102,13 +105,19 @@ final class TorrentEpisodeIndexPublisher {
         guard model != nil else { return }
         var work = sources[sourceID] ?? SourceWork()
         var candidates: [String: Candidate] = [:]
-        for record in records where !record.isAdding && !record.hashString.isEmpty {
-            let naming = TorrentNameCleaner.seasonDescriptor(for: .init(rootName: record.name, files: []))
+        let link = isLocal ? nil : TorrentThumbnailService.shared.link(for: sourceID)
+        var names: [String: (name: String, season: TorrentSeasonDescriptor?)] = [:]
+        for record in records where (isLocal || link != nil) && !record.isAdding && !record.hashString.isEmpty {
+            let naming: TorrentSeasonDescriptor?
+            if let previous = work.naming[record.hashString], previous.name == record.name {
+                naming = previous.season
+            } else {
+                naming = TorrentNameCleaner.seasonDescriptor(for: .init(rootName: record.name, files: []))
+            }
+            names[record.hashString] = (record.name, naming)
             guard record.season != nil || naming != nil,
                   let title = record.season?.title ?? naming?.title ?? record.displayName,
                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let link = isLocal ? nil : TorrentThumbnailService.shared.link(for: sourceID)
-            guard isLocal || link != nil else { continue }
             let candidate = Candidate(
                 summary: record.summary,
                 sourceID: record.sourceID,
@@ -125,6 +134,7 @@ final class TorrentEpisodeIndexPublisher {
             candidates[record.hashString] = candidate
         }
         if let forceHash { work.lastPublishedAt[forceHash] = .distantPast }
+        work.naming = names
         work.candidates = candidates
         work.lastPublishedAt = work.lastPublishedAt.filter { candidates[$0.key] != nil }
         work.knownShows = work.knownShows.filter { candidates[$0.key] != nil }
@@ -139,20 +149,23 @@ final class TorrentEpisodeIndexPublisher {
 
     private func schedule(sourceID: UUID) {
         guard var work = sources[sourceID], work.task == nil, !work.candidates.isEmpty else { return }
+        let taskID = UUID()
+        work.taskID = taskID
         work.task = Task { [weak self] in
-            while let self, !Task.isCancelled {
+            while let self, !Task.isCancelled, self.sources[sourceID]?.candidates.isEmpty == false {
                 await self.publishDue(sourceID: sourceID)
                 do { try await Task.sleep(for: .seconds(self.appIsActive ? Self.activeInterval : Self.inactiveInterval)) }
                 catch { break }
             }
-            self?.finish(sourceID: sourceID)
+            self?.finish(sourceID: sourceID, taskID: taskID)
         }
         sources[sourceID] = work
     }
 
-    private func finish(sourceID: UUID) {
+    private func finish(sourceID: UUID, taskID: UUID) {
+        guard sources[sourceID]?.taskID == taskID else { return }
         sources[sourceID]?.task = nil
-        if sources[sourceID]?.candidates.isEmpty == true { sources[sourceID] = nil }
+        sources[sourceID]?.taskID = nil
     }
 
     private func publishDue(sourceID: UUID) async {

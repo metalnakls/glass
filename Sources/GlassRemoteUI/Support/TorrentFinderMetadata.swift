@@ -10,24 +10,28 @@ final class TorrentFinderMetadata {
     private var attempts: [String: Date] = [:]
 
     func run(model: RemoteAppModel) async {
-        while !Task.isCancelled {
+        while model.isApplicationActive && !Task.isCancelled {
             for source in model.sources {
                 let local = source.id == model.localSourceID
                 let link = local ? nil : TorrentThumbnailService.shared.link(for: source.id)
                 guard local || link != nil else { continue }
-                let candidates = source.records.filter { !$0.isAdding && $0.summary.percentDone > 0 }
-                    .sorted { (attempts[key($0.summary, sourceID: source.id, link: link)] ?? .distantPast)
-                        < (attempts[key($1.summary, sourceID: source.id, link: link)] ?? .distantPast) }
-                for record in candidates.prefix(32) {
-                    guard !Task.isCancelled else { return }
+                let now = Date.now
+                // Compute each identity once and sort only work that is actually due.
+                let due = source.records.compactMap { record -> (summary: TorrentSummary, key: String, last: Date)? in
                     let summary = record.summary
+                    guard !record.isAdding, summary.percentDone > 0, summary.downloadDir != nil else { return nil }
                     let key = key(summary, sourceID: source.id, link: link)
-                    let interval: TimeInterval = summary.isCompleted ? 300 : 30
-                    guard Date.now.timeIntervalSince(attempts[key] ?? .distantPast) >= interval else { continue }
+                    let last = attempts[key] ?? .distantPast
+                    guard now.timeIntervalSince(last) >= (summary.isCompleted ? 300 : 30) else { return nil }
+                    return (summary, key, last)
+                }.sorted { $0.last < $1.last }
+                for (summary, key, _) in due.prefix(32) {
+                    guard !Task.isCancelled, model.isApplicationActive else { return }
+                    guard let directory = summary.downloadDir else { continue }
+                    let files = try? await model.fetchFilesOnly(hashString: summary.hashString, sourceID: source.id)
+                    guard !Task.isCancelled else { return }
                     attempts[key] = .now
-                    guard let directory = summary.downloadDir,
-                          let files = try? await model.fetchFilesOnly(hashString: summary.hashString, sourceID: source.id),
-                          !Task.isCancelled else { continue }
+                    guard let files else { continue }
                     await apply(files: files, directory: directory, link: link)
                 }
             }

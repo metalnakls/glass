@@ -64,15 +64,12 @@ struct TorrentFilesBrowser: View {
         let layout = TorrentFileListLayout.shared
         let byIndex = Dictionary(uniqueKeysWithValues: entries.map { ($0.index, $0) })
         let rows = treeCache.rows(entries: entries, byIndex: byIndex, collapsed: collapsed, query: searchText)
-        let nextRowIDs = Dictionary(uniqueKeysWithValues: zip(rows.map(\.id), rows.dropFirst().map(\.id)))
-        let previousRowIDs = Dictionary(uniqueKeysWithValues: zip(rows.dropFirst().map(\.id), rows.map(\.id)))
+        let nextRowIDs = treeCache.nextRowIDs
+        let previousRowIDs = treeCache.previousRowIDs
         let hiddenExtension = showsExtensions ? nil : treeCache.hiddenExtension
-        let widestSize = sizeColumnText ?? rows.map { formatBytes($0.size) }.max {
-            $0.size(withAttributes: [.font: NSFont.preferredFont(forTextStyle: .caption1)]).width
-                < $1.size(withAttributes: [.font: NSFont.preferredFont(forTextStyle: .caption1)]).width
-        } ?? "0 KB"
+        let widestSize = sizeColumnText ?? treeCache.widestSize
         let inlineProgress = layout.canShowInlineProgress(width: availableWidth, sizeText: widestSize,
-            depth: entries.map { max(0, $0.displayName.split(separator: "/").count - 1) }.max() ?? 0)
+            depth: treeCache.maxDepth)
         let showsHierarchy = rows.contains(where: \.isFolder)
         let stacked = showsCompletion && !inlineProgress
         return VStack(alignment: .leading, spacing: 0) {
@@ -404,6 +401,12 @@ final class TorrentFileTreeCache {
     private var files: [File]?
     private var collapsed = Set<String>()
     private var query = ""
+    private let sizeColumn = TorrentSizeColumn()
+    private var sizes: [UInt64] = []
+    var widestSize: String { sizeColumn.widest(sizes) }
+    private(set) var nextRowIDs: [String: String] = [:]
+    private(set) var previousRowIDs: [String: String] = [:]
+    private(set) var maxDepth = 0
     private var cachedRows: [TorrentFileTreeRow] = []
     private(set) var hiddenExtension: String?
 
@@ -413,6 +416,7 @@ final class TorrentFileTreeCache {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let topologyChanged = self.files != files
         if topologyChanged {
+            maxDepth = entries.reduce(0) { max($0, $1.displayName.split(separator: "/").count - 1) }
             hiddenExtension = TorrentExtensionPolicy.hiddenExtension(paths: entries.map(\.originalPath))
         }
         if topologyChanged || self.collapsed != collapsed || self.query != query {
@@ -420,6 +424,10 @@ final class TorrentFileTreeCache {
             self.collapsed = collapsed
             self.query = query
             cachedRows = TorrentFileTreeRow.rows(entries: entries, collapsed: collapsed, query: query)
+            sizes = cachedRows.map(\.size)
+            let ids = cachedRows.map(\.id)
+            nextRowIDs = Dictionary(uniqueKeysWithValues: zip(ids, ids.dropFirst()))
+            previousRowIDs = Dictionary(uniqueKeysWithValues: zip(ids.dropFirst(), ids))
         }
         // Keep file actions and callers supplied with current telemetry, even
         // though the path topology is shared across refreshes.

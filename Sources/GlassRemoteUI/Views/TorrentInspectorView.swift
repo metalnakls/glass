@@ -6,14 +6,14 @@ struct TorrentInspectorView: View {
     let model: RemoteAppModel
     let platformIntegration: any GlassPlatformIntegrating
     let sourceID: UUID
-    let selectedTorrentHash: String?
+    let selectedRecord: TorrentRecord?
     let selectedTorrentGroup: TorrentNameSequenceGroup?
     var isVisible = true
     @State private var fileSearchText = ""
     @State private var snapshot: TorrentInspectorSnapshot?
     @State private var editSession = TorrentFileEditSession()
     @State private var groupDetailsError: String?
-    @State private var snapshots: [String: TorrentInspectorSnapshot] = [:]
+    @State private var snapshots = TorrentInspectorHistory()
     @State private var waitingExpired = false
     @AppearanceStorage("GlassInspector.blurEnabled") private var blurEnabled = false
     @AppearanceStorage("GlassInspector.blurRadius") private var blurRadius = 6.0
@@ -21,19 +21,19 @@ struct TorrentInspectorView: View {
     @AppearanceStorage("GlassInspector.blurEaseOut") private var blurEaseOut = 0.35
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var selectedTorrentHash: String? { selectedRecord?.hashString }
     private var requestKey: String { sourceID.uuidString + ":" + (selectionKey ?? "none") }
     private var waitingRequestID: String {
         requestKey + ":" + (selectedTorrentGroup?.torrents.map(\.hashString).sorted().joined(separator: ",") ?? "")
     }
-    private var waitingForSelection: Bool {
-        selectionKey != nil && (displaySnapshot?.sourceID != sourceID || displaySnapshot?.selectionKey != selectionKey)
+    private func isWaiting(for displayed: TorrentInspectorSnapshot?) -> Bool {
+        selectionKey != nil && (displayed?.sourceID != sourceID || displayed?.selectionKey != selectionKey)
     }
 
-    private var waitingPresentation: TorrentInspectorWaitingPresentation {
-        TorrentInspectorWaitingPresentation.resolve(
-            isWaiting: waitingForSelection,
-            didWait: waitingExpired,
-            hasError: selectionError != nil,
+    private func presentation(waiting: Bool) -> TorrentInspectorWaitingPresentation {
+        guard waiting && waitingExpired else { return .hidden }
+        return TorrentInspectorWaitingPresentation.resolve(
+            isWaiting: waiting, didWait: waitingExpired, hasError: selectionError != nil,
             shareName: TorrentDownloadLocation.shareName(
                 link: TorrentThumbnailService.shared.link(for: sourceID),
                 fallback: model.sourceName(for: sourceID)
@@ -58,42 +58,56 @@ struct TorrentInspectorView: View {
         return snapshot.projected(onto: group)
     }
 
+    @ViewBuilder
+    private func selectionContent(_ displayed: TorrentInspectorSnapshot?, waiting: Bool,
+                                  status: TorrentInspectorWaitingPresentation) -> some View {
+        if case let .connectionFailure(shareName) = status {
+            connectionFailureView(shareName: shareName)
+        } else if let displayed, !waiting || (blurEnabled && blurRadius > 0 && !reduceMotion) {
+            let current = displayed.sourceID == sourceID && displayed.selectionKey == selectionKey
+            let single = current ? selectedRecord?.summary : displayed.details?.summaryFallback
+            let members = displayed.group?.torrents ?? single.map { [$0] } ?? []
+            TorrentInspectorContent(model: model, platformIntegration: platformIntegration, snapshot: displayed,
+                members: members, fileSearchText: $fileSearchText, editSession: editSession,
+                commandsEnabled: isVisible && current,
+                onApply: { wanted in Task { await applyFileEdits(selectionWanted: wanted) } })
+                .allowsHitTesting(current)
+                .accessibilityHidden(!current)
+                .blur(radius: waiting ? max(0, blurRadius) : 0)
+        } else {
+            Color.clear.accessibilityHidden(true)
+        }
+    }
+
+    private func selectionSummary(loading: Bool) -> some View {
+        let summaries = selectedTorrentGroup?.torrents ?? selectedRecord.map { [$0.summary] } ?? []
+        let title = selectedTorrentGroup?.displayName ?? selectedRecord?.displayName ?? selectedRecord?.name ?? ""
+        return VStack(spacing: 8) {
+            Text(verbatim: title)
+                .font(.headline).lineLimit(3).multilineTextAlignment(.center)
+            if !summaries.isEmpty {
+                let progress = TorrentInspectorProgress(torrents: summaries)
+                Text(verbatim: formatBytes(progress.totalBytes) + " · " + formatPercent(progress.fraction))
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
+            if loading {
+                GlassActivityIndicator(label: LocalizedStringKey(glassText("Loading torrent details")), presentation: .alreadyDelayed)
+            }
+        }
+        .padding()
+        .accessibilityElement(children: .combine)
+        .allowsHitTesting(false)
+    }
+
     var body: some View {
-        Group {
-            if case let .connectionFailure(shareName) = waitingPresentation {
-                connectionFailureView(shareName: shareName)
-            } else if let snapshot = displaySnapshot {
-                TorrentInspectorContent(model: model, platformIntegration: platformIntegration, snapshot: snapshot, fileSearchText: $fileSearchText, editSession: editSession, commandsEnabled: isVisible && !waitingForSelection, onApply: { wanted in Task { await applyFileEdits(selectionWanted: wanted) } })
-                    .allowsHitTesting(snapshot.sourceID == sourceID && snapshot.selectionKey == selectionKey)
-                    .accessibilityHidden(snapshot.sourceID != sourceID || snapshot.selectionKey != selectionKey)
-            } else if selectionKey == nil {
-                Color.clear.accessibilityHidden(true)
-            } else {
-                switch waitingPresentation {
-                case .hidden:
-                    Color.clear
-                case .loading:
-                    GlassActivityIndicator(label: LocalizedStringKey(glassText("Loading torrent details")), presentation: .alreadyDelayed)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                case let .connectionFailure(shareName):
-                    connectionFailureView(shareName: shareName)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-        }
+        let displayed = displaySnapshot
+        let waiting = isWaiting(for: displayed)
+        let status = presentation(waiting: waiting)
+        selectionContent(displayed, waiting: waiting, status: status)
         .overlay {
-            if snapshot != nil, waitingPresentation == .loading {
-                HStack(spacing: 8) {
-                    GlassActivityIndicator(label: LocalizedStringKey(glassText("Loading torrent details")), presentation: .alreadyDelayed)
-                }
-                .foregroundStyle(.secondary)
-                .padding(18)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .allowsHitTesting(false)
-            }
+            if waiting && !status.isFailure { selectionSummary(loading: status == .loading) }
         }
-        .blur(radius: blurEnabled && waitingForSelection && !waitingPresentation.isFailure && !reduceMotion ? max(0, blurRadius) : 0)
-        .animation(GlassMotion.inspectorBlur(enabled: blurEnabled, waiting: waitingForSelection, easeIn: blurEaseIn, easeOut: blurEaseOut, reduceMotion: reduceMotion), value: waitingForSelection)
+        .animation(GlassMotion.inspectorBlur(enabled: blurEnabled, waiting: waiting, easeIn: blurEaseIn, easeOut: blurEaseOut, reduceMotion: reduceMotion), value: waiting)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: snapshot?.selectionKey) { _, _ in editSession.reset() }
@@ -111,7 +125,7 @@ struct TorrentInspectorView: View {
         }
         .onChange(of: requestKey, initial: true) { _, key in
             waitingExpired = false
-            if let cached = snapshots[key] { snapshot = cached }
+            if let cached = snapshots.lookup(key) { snapshot = cached }
         }
         .onChange(of: readyDetails, initial: true) { _, details in
             guard let details, model.torrentDetailSectionErrors[.files] == nil else { return }
@@ -155,7 +169,7 @@ struct TorrentInspectorView: View {
                 snapshot = nil
             } else {
                 do { try await Task.sleep(for: GlassLoadingFeedback.delay) } catch { return }
-                guard !Task.isCancelled, waitingForSelection else { return }
+                guard !Task.isCancelled, isWaiting(for: displaySnapshot) else { return }
                 waitingExpired = true
             }
         }
@@ -164,13 +178,7 @@ struct TorrentInspectorView: View {
 
     private func present(_ next: TorrentInspectorSnapshot) {
         guard next.sourceID == sourceID, next.selectionKey == selectionKey else { return }
-        snapshots[requestKey] = next
-        if snapshots.count > 16 {
-            for key in snapshots.keys.sorted() where key != requestKey {
-                snapshots.removeValue(forKey: key)
-                if snapshots.count <= 16 { break }
-            }
-        }
+        snapshots.insert(next, for: requestKey)
         snapshot = next
         waitingExpired = false
     }
@@ -282,6 +290,8 @@ private struct TorrentInspectorContent: View {
     let model: RemoteAppModel
     let platformIntegration: any GlassPlatformIntegrating
     let snapshot: TorrentInspectorSnapshot
+    let members: [TorrentSummary]
+    @State private var sizeColumn = TorrentSizeColumn()
     @Binding var fileSearchText: String
     let editSession: TorrentFileEditSession
     let commandsEnabled: Bool
@@ -301,12 +311,6 @@ private struct TorrentInspectorContent: View {
         return TorrentThumbnailInput(sourceID: sourceID, hashString: details.hashString,
             downloadDirectory: directory, filePath: entry.originalPath, length: entry.size,
             isComplete: entry.completedBytes >= entry.size, isLocal: sourceID == model.localSourceID)
-    }
-
-    private var members: [TorrentSummary] {
-        let fallback = snapshot.group?.torrents ?? snapshot.details.map { [$0.summaryFallback] } ?? []
-        let live = Dictionary(uniqueKeysWithValues: model.allTorrentRecords.filter { $0.sourceID == sourceID }.map { ($0.hashString, $0.summary) })
-        return fallback.map { live[$0.hashString] ?? $0 }
     }
 
     private var selectedDetails: [TorrentDetails] {
@@ -345,7 +349,8 @@ private struct TorrentInspectorContent: View {
     }
 
     private var filesScrollView: some View {
-        ScrollViewReader { scroll in
+        let widest = sizeColumn.widest(selectedDetails.flatMap { $0.files.map(\.length) })
+        return ScrollViewReader { scroll in
         GlassChromeScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(height: 0).id("inspector-top")
@@ -353,16 +358,16 @@ private struct TorrentInspectorContent: View {
                     ForEach(group.torrents, id: \.hashString) { torrent in
                         if let details = groupDetails[torrent.hashString] {
                             Section {
-                                filesBrowser(details, showsControls: false)
+                                filesBrowser(details, widest: widest, showsControls: false)
                                     .padding(.bottom, 16)
                             } header: {
                                 HStack {
                                     Text(groupMemberName(torrent, group: group)).textCase(nil).font(.subheadline.weight(.semibold))
                                     Spacer()
-                                    Text(formatPercent(members.first { $0.hashString == torrent.hashString }?.percentDone ?? torrent.percentDone)).font(.caption).foregroundStyle(.secondary)
+                                    Text(formatPercent(torrent.percentDone)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 .padding(.leading, fileLayout.textLeadingInset(hierarchical:
-                                    fileEntries(for: details).contains { $0.displayName.contains("/") }))
+                                    hasHierarchy(details)))
                                 .padding(.horizontal, fileLayout.selectionInterior)
                                 .glassContentMargins()
                                 .padding(.vertical, 8)
@@ -378,7 +383,7 @@ private struct TorrentInspectorContent: View {
                     }
                 } else if let details = snapshot.details {
                     if let error = snapshot.filesError, details.files.isEmpty { detailErrorView(error) }
-                    else { filesBrowser(details, showsControls: false) }
+                    else { filesBrowser(details, widest: widest, showsControls: false) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -397,7 +402,7 @@ private struct TorrentInspectorContent: View {
     private var topDock: some View {
             HStack(alignment: .center, spacing: 8) {
                 if let first = members.first {
-                    TorrentDownloadLocationView(directory: first.downloadDir, itemPath: selectedDetails.first.flatMap { fileEntries(for: $0).first?.originalPath } ?? first.name,
+                    TorrentDownloadLocationView(directory: first.downloadDir, itemPath: selectedDetails.first?.files.first?.name ?? first.name,
                         sourceID: sourceID, isLocal: sourceID == model.localSourceID,
                         localName: model.localSourceName, serverName: model.sourceName(for: sourceID),
                         availableBytes: model.serverFreeSpace[sourceID]?.availableBytes,
@@ -464,7 +469,7 @@ private struct TorrentInspectorContent: View {
         }
     }
 
-    private func filesBrowser(_ details: TorrentDetails, showsControls: Bool = true) -> some View {
+    private func filesBrowser(_ details: TorrentDetails, widest: String, showsControls: Bool = true) -> some View {
         TorrentFilesBrowser(
             entries: fileEntries(for: details),
             searchText: $fileSearchText,
@@ -501,18 +506,12 @@ private struct TorrentInspectorContent: View {
             onSetPriorities: { indices, priority in
                 await model.setFilePriority(details.summaryFallback, fileIndices: indices, priority: priority, sourceID: sourceID)
             },
-            sizeColumnText: widestFileSize,
+            sizeColumnText: widest,
             onSetWantedAsync: { index, wanted in
                 await model.setFileWanted(details.summaryFallback, fileIndices: [index], wanted: wanted, sourceID: sourceID)
             }
         )
         .id(details.hashString)
-    }
-
-    private var widestFileSize: String {
-        selectedDetails.flatMap { fileEntries(for: $0) }.map { formatBytes($0.size) }.max {
-            $0.size(withAttributes: [.font: NSFont.preferredFont(forTextStyle: .caption1)]).width < $1.size(withAttributes: [.font: NSFont.preferredFont(forTextStyle: .caption1)]).width
-        } ?? "0 KB"
     }
 
     private func performFileAction(_ row: TorrentFileTreeRow, details: TorrentDetails, action: TorrentFileActions.Action) {
@@ -615,6 +614,11 @@ private struct TorrentInspectorContent: View {
                 sourceID: sourceID
             )
         }
+    }
+
+    private func hasHierarchy(_ details: TorrentDetails) -> Bool {
+        let root = TorrentFileBrowserEntry.commonRoot(paths: details.files.map(\.name)) ?? details.name
+        return details.files.contains { TorrentFileBrowserEntry(index: 0, file: $0, rootName: root).displayName.contains("/") }
     }
 
     private func fileEntries(for details: TorrentDetails) -> [TorrentFileBrowserEntry] {

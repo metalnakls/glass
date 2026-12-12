@@ -25,6 +25,7 @@ public struct GlassRootView: View {
     @State private var isTorrentDropTargeted = false
     @State private var selectedTorrentID: String?
     @State private var presentation = TorrentListPresentationModel()
+    @State private var finderMetadata = TorrentFinderMetadata()
     @State private var openURLRegistrationID: UUID?
     @State private var pendingTorrentReveal: PendingTorrentReveal?
     @State private var torrentRevealToken = UUID()
@@ -251,9 +252,9 @@ public struct GlassRootView: View {
             }
         }
         .task { GlassBackgroundService.offerIfNeeded() }
-        .task(id: ObjectIdentifier(model)) {
-            guard !isTestWorkspace, !usesTestModel else { return }
-            await TorrentFinderMetadata().run(model: model)
+        .task(id: model.isApplicationActive && !usesTestModel && !isTestWorkspace) {
+            guard model.isApplicationActive, !isTestWorkspace, !usesTestModel else { return }
+            await finderMetadata.run(model: model)
         }
         .task(id: TorrentAutoRefreshInput(modelID: ObjectIdentifier(model), profiles: model.profiles, isActive: model.isApplicationActive)) {
             await model.runAutoRefresh()
@@ -268,6 +269,13 @@ public struct GlassRootView: View {
             TorrentThumbnailService.shared.attach(model: model)
             configureEpisodeIndexPublishing(for: model)
             if enabled { Task { await model.refreshAllSources() } }
+        }
+        .onChange(of: TorrentThumbnailService.shared.links) { old, new in
+            // A new mapping also needs publication when the next server delta is empty.
+            for source in model.sources where source.id != model.localSourceID &&
+                old[source.id.uuidString] != new[source.id.uuidString] {
+                TorrentEpisodeIndexPublisher.shared.sourceDidRefresh(sourceID: source.id, records: source.records, isLocal: false)
+            }
         }
         .onChange(of: model.selectedProfileID) { _, _ in
             persistSelectedSourceID()
@@ -845,7 +853,7 @@ private struct TorrentSelectionInspector: View {
             model: model,
             platformIntegration: platformIntegration,
             sourceID: row?.sourceID ?? model.selectedSourceID,
-            selectedTorrentHash: row?.torrentRecord.flatMap { $0.isAdding ? nil : $0.hashString },
+            selectedRecord: row?.torrentRecord.flatMap { $0.isAdding ? nil : $0 },
             selectedTorrentGroup: row?.selectedGroup,
             isVisible: isVisible
         )
