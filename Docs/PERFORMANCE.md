@@ -41,3 +41,23 @@ Overlapping file-list readers share a source and torrent request, while forced
 reads after edits get a new request. Cache checkpoints on deactivation and
 periodic writes share one serial queue with synchronous durable edits. The
 termination path awaits its last checkpoint before releasing the local engine.
+
+### Long scrolls
+
+`GLASS_BENCHMARK=1 GLASS_FAST_SCROLL=1 swift test --package-path . --disable-sandbox --filter GlassPerformanceTests.library`
+runs three forward and reverse sweeps of 60 steps each on the native List.
+Each step covers up to 80 percent of the viewport. The metric is synchronous
+main-thread CPU time including layout, excluding the gap between inputs.
+Use matching builds and fixtures. This is not a GPU frame-rate measurement.
+
+The clip observer in `TorrentArtworkPreloader` owns fast-scroll detection.
+A jump of at least 96 points or speed of 2,400 points per second pauses
+lookahead, folder resolution and new preview work. Rows show cached artwork
+or file-type icons without a separate animation host. Transfer buttons
+keep their actions and hit areas. The 1,200-point-per-second exit threshold
+and 120 ms settling delay prevent repeated swaps during momentum. The delay
+starts after the current layout work, so even an overloaded frame leaves
+time for the next input. The fixture samples a visible row after each step
+to detect premature return of full artwork during a fling.
+Programmatic view-mode restoration keeps the live renderers. The icon
+grid keeps its own visibility-driven lookahead.

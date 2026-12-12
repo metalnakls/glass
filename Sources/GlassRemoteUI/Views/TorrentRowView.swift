@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct TorrentRowView: View, Equatable {
     let torrent: TorrentSummary
+    @Environment(TorrentScrollActivity.self) private var scrollActivity: TorrentScrollActivity?
     var showsExtensions = false
     var density: TorrentRowDensity = .regular
     var grid = false
@@ -454,7 +455,7 @@ struct TorrentRowView: View, Equatable {
                 if shareUnavailable { locateData?() } else { requestStateChange() }
             } label: { stateGlyph.frame(width: stateDiameter, height: stateDiameter) }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffect(scrollActivity?.fast == true ? .identity : .regular.interactive(), in: .circle)
                 .allowsHitTesting(shareUnavailable ? locateData != nil : (!torrent.isCompleted && pendingRunning == nil))
         } else if shareUnavailable, let locateData {
             Button(action: locateData) { stateImage }
@@ -655,6 +656,7 @@ private struct GroupFolderFanIcon: View {
 }
 
 struct TorrentFileIcon: View {
+    @Environment(TorrentScrollActivity.self) private var scrollActivity: TorrentScrollActivity?
     let fileName: String
     let isFolder: Bool
     var size: CGFloat = 36
@@ -666,7 +668,11 @@ struct TorrentFileIcon: View {
 
     @ViewBuilder
     var body: some View {
-        if isFolder {
+        if scrollActivity?.fast == true {
+            Image(nsImage: displayedThumbnail ?? nativeIcon)
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else if isFolder {
             // Folder flights need only the cached system image. Visibility tracking
             // and thumbnail revisions otherwise invalidate every moving folder.
             NativeGlassIcon(image: nativeIcon, size: size, isFolder: true)

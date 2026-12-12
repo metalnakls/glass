@@ -1,9 +1,55 @@
 import AppKit
 import GlassRemoteServices
+import Observation
+
+/// Shared by the native clip and its realized rows. Only transitions between
+/// quality levels invalidate views, never the individual scroll coordinates.
+@MainActor @Observable
+final class TorrentScrollActivity {
+    private(set) var fast = false
+    @ObservationIgnored private var previous: (y: CGFloat, time: TimeInterval)?
+    @ObservationIgnored private var settling: Task<Void, Never>?
+    @ObservationIgnored var onSettle: (() -> Void)?
+
+    func moved(to y: CGFloat, now: TimeInterval = CACurrentMediaTime()) {
+        guard previous?.y != y else { return }
+        defer { previous = (y, now) }
+        guard let previous else { return }
+        let distance = abs(y - previous.y)
+        let elapsed = max(1.0 / 120, now - previous.time)
+        // A jump of roughly two rows is expensive even when slow rendering
+        // stretches the interval between consecutive trackpad events.
+        guard distance >= 96 || distance / elapsed >= (fast ? 1_200 : 2_400) else { return }
+        if !fast { fast = true }
+        // Begin the idle interval after this native layout transaction. Under
+        // load a single scroll callback can itself outlast the entire delay.
+        settling?.cancel()
+        settling = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.fast = false
+            self.settling = nil
+            self.onSettle?()
+        }
+    }
+
+    func reset() {
+        settling?.cancel()
+        settling = nil
+        previous = nil
+        if fast { fast = false }
+    }
+
+    isolated deinit { settling?.cancel() }
+}
 
 /// Warm a small viewport buffer through the thumbnail service's existing serial work lane.
 @MainActor final class TorrentArtworkPreloader: NSObject {
+    let activity = TorrentScrollActivity()
     private weak var table: NSTableView?
+    private weak var transition: TorrentViewModeTransition?
     struct Source: Equatable {
         let record: TorrentRecord
         let isLocal: Bool
@@ -25,7 +71,8 @@ import GlassRemoteServices
         updateViewport()
     }
 
-    func attach(_ table: NSTableView) {
+    func attach(_ table: NSTableView, transition: TorrentViewModeTransition) {
+        self.transition = transition
         guard self.table !== table else { updateViewport(); return }
         detach()
         self.table = table
@@ -33,11 +80,13 @@ import GlassRemoteServices
         NotificationCenter.default.addObserver(self, selector: #selector(updateViewport),
             name: NSView.frameDidChangeNotification, object: table)
         if let clip = table.enclosingScrollView?.contentView {
+            activity.moved(to: clip.bounds.minY)
+            activity.onSettle = { [weak self] in self?.updateViewport() }
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(updateViewport),
                 name: NSView.frameDidChangeNotification, object: clip)
-            NotificationCenter.default.addObserver(self, selector: #selector(updateViewport),
+            NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                 name: NSView.boundsDidChangeNotification, object: clip)
         }
         updateViewport()
@@ -45,14 +94,31 @@ import GlassRemoteServices
 
     func detach() {
         NotificationCenter.default.removeObserver(self)
+        activity.reset()
         task?.cancel(); task = nil
         table = nil
         lastViewport = nil
         requested = []
     }
 
+    @objc private func scrolled() {
+        guard let clip = table?.enclosingScrollView?.contentView else { return }
+        // Mode switches restore their scroll anchor programmatically. They need
+        // both live renderers until the handoff is finished.
+        guard transition?.pending != true else { activity.reset(); return }
+        activity.moved(to: clip.bounds.minY)
+        if activity.fast {
+            if task != nil {
+                task?.cancel()
+                task = nil
+                lastViewport = nil
+                requested = []
+            }
+        } else { updateViewport() }
+    }
+
     @objc private func updateViewport() {
-        guard let table, table.numberOfRows == inputs.count else { return }
+        guard !activity.fast, let table, table.numberOfRows == inputs.count else { return }
         let visible = table.rows(in: table.visibleRect)
         request(visible: visible)
     }

@@ -108,6 +108,7 @@ extension View {
 /// or grid parent. No bitmap capture and no cross-host matchedGeometryEffect.
 struct TorrentArtworkSurface: ViewModifier {
     let slot: TorrentArtworkSlot
+    @Environment(TorrentScrollActivity.self) private var scrollActivity: TorrentScrollActivity?
     @Environment(\.torrentArtworkTransition) private var context
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var direction
@@ -117,7 +118,7 @@ struct TorrentArtworkSurface: ViewModifier {
     @Environment(\.glassSampleArtwork) private var sampleArtwork
 
     @ViewBuilder func body(content: Content) -> some View {
-        if let context {
+        if let context, scrollActivity?.fast != true {
             TorrentArtworkAnchor(context: context, size: slot.size, content: AnyView(content
                 .environment(\.torrentArtworkTransition, nil)
                 .environment(\.colorScheme, colorScheme)

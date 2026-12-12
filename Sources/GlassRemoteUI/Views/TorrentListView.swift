@@ -268,6 +268,7 @@ struct TorrentListView: View {
                 }
                     .listRowBackground(Color.clear)
             }
+            .environment(artworkPreloader.activity)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(listSurface)
@@ -302,6 +303,7 @@ struct TorrentListView: View {
             .overlay { TorrentViewModeViewport(owner: viewModeTransition).allowsHitTesting(false) }
             .onAppear { if displayedPresentation == nil { displayedPresentation = requestedPresentation } }
             .onChange(of: requestedPresentation) { _, presentation in
+                artworkPreloader.activity.reset()
                 viewModeTransition.prepare(to: presentation.mode, selection: selection,
                     reduceMotion: accessibilityReduceMotion, destinationIDs: Set(layout.nativeRowIDs.compactMap { $0 }))
                 var transaction = Transaction(); transaction.disablesAnimations = true
@@ -339,7 +341,7 @@ struct TorrentListView: View {
             elevationController.observeTable { table in
                 stickyHeaders.attach(table)
                 folderMotion.attach(table)
-                artworkPreloader.attach(table)
+                artworkPreloader.attach(table, transition: viewModeTransition)
             }
         }
         .task {
@@ -733,11 +735,13 @@ private struct TorrentListLiveRow: View {
         let revision: Int
     }
 
+    @Environment(TorrentScrollActivity.self) private var scrollActivity: TorrentScrollActivity?
+
     private var folderRequest: FolderRequest? {
         guard !sampleArtwork, grid || density.showsIcon, folderID == nil,
               let record = row.torrentRecord, !record.isAdding, record.isCompleted,
               let directory = record.summary.downloadDir, !record.hashString.isEmpty,
-              !TorrentThumbnailInput.isPreviewableVideo(record.name),
+              !TorrentThumbnailInput.isPreviewableVideo(record.name), scrollActivity?.fast != true,
               record.sourceID == model.localSourceID || TorrentThumbnailService.shared.link(for: record.sourceID) != nil
         else { return nil }
         return FolderRequest(source: record.sourceID, hash: record.hashString, name: record.name,

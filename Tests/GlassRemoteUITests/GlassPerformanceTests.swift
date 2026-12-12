@@ -93,6 +93,37 @@ struct GlassPerformanceTests {
         let scroll = try #require(table.enclosingScrollView)
         let clip = scroll.contentView
         let origin = clip.bounds.origin
+        if ProcessInfo.processInfo.environment["GLASS_FAST_SCROLL"] == "1" {
+            // Cross a section boundary and return to the exact native scroll origin.
+            let distance = min(clip.bounds.height * 0.8, (table.bounds.height - clip.bounds.height) / 30)
+            try #require(distance > table.rowHeight * 3)
+            func hasArtworkHost(_ view: NSView) -> Bool {
+                if view is ArtworkAnchorView { return true }
+                for child in view.subviews where hasArtworkHost(child) { return true }
+                return false
+            }
+            for pass in 0..<3 {
+                var cpu: [Double] = []
+                var fullFrames = 0
+                for step in 1...60 {
+                    let y = CGFloat(min(step, 60 - step)) * distance + origin.y
+                    let begin = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    clip.scroll(to: CGPoint(x: origin.x, y: y))
+                    scroll.reflectScrolledClipView(clip)
+                    host.layoutSubtreeIfNeeded()
+                    cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - begin) / 1_000_000)
+                    try await Task.sleep(for: .milliseconds(8))
+                    let visible = table.rows(in: table.visibleRect)
+                    if visible.location != NSNotFound, visible.length > 2,
+                       let row = table.rowView(atRow: visible.location + 2, makeIfNecessary: false),
+                       hasArtworkHost(row) { fullFrames += 1 }
+                }
+                print("GLASS_BENCH full artwork frames during fling", fullFrames)
+                report("fast-scroll-cpu-\(pass)", cpu)
+                #expect(abs(clip.bounds.minY - origin.y) < 1)
+            }
+            return
+        }
         var rss = [try residentBytes()]
         for pass in 0..<3 {
             var steps = [Double](), selections = [Double](), scrollCPU = [Double](), selectCPU = [Double]()
