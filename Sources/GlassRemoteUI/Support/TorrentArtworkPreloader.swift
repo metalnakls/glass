@@ -1,18 +1,26 @@
 import AppKit
+import GlassRemoteServices
 
 /// Warm a small viewport buffer through the thumbnail service's existing serial work lane.
 @MainActor final class TorrentArtworkPreloader: NSObject {
     private weak var table: NSTableView?
-    private var inputs: [TorrentThumbnailInput?] = []
+    struct Source: Equatable {
+        let record: TorrentRecord
+        let isLocal: Bool
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.record === rhs.record && lhs.isLocal == rhs.isLocal
+        }
+    }
+    private var inputs: [Source?] = []
+    private var lastViewport: NSRange?
     private var requested: [TorrentThumbnailInput] = []
     private var task: Task<Void, Never>?
-    private var fileListTask: Task<Void, Never>?
-    private var requestedFileLists: Set<String> = []
 
-    func setInputs(_ inputs: [TorrentThumbnailInput?]) {
+    func setInputs(_ inputs: [Source?]) {
         guard self.inputs != inputs else { return }
         self.inputs = inputs
         task?.cancel(); task = nil
+        lastViewport = nil
         requested = []
         updateViewport()
     }
@@ -38,8 +46,8 @@ import AppKit
     func detach() {
         NotificationCenter.default.removeObserver(self)
         task?.cancel(); task = nil
-        fileListTask?.cancel(); fileListTask = nil
         table = nil
+        lastViewport = nil
         requested = []
     }
 
@@ -68,8 +76,13 @@ import AppKit
     }
 
     private func request(visible: NSRange) {
-        let targets = Self.indices(visible: visible, count: inputs.count).compactMap { inputs[$0] }
-        resolveFileLists(for: targets)
+        guard visible != lastViewport else { return }
+        lastViewport = visible
+        let targets = Self.indices(visible: visible, count: inputs.count).compactMap { index -> TorrentThumbnailInput? in
+            guard let source = inputs[index] else { return nil }
+            return TorrentThumbnailService.shared.thumbnailInput(for: source.record.summary,
+                sourceID: source.record.sourceID, isLocal: source.isLocal)
+        }
         guard targets != requested else { return }
         requested = targets
         task?.cancel()
@@ -81,28 +94,8 @@ import AppKit
         }
     }
 
-    /// Rows whose input still points at the torrent itself rather than a video are resolved by
-    /// fetching the file list. This is opportunistic: nothing here is awaited by the row, and a
-    /// row keeps its generic icon until (and unless) the list arrives.
-    private func resolveFileLists(for targets: [TorrentThumbnailInput]) {
-        let service = TorrentThumbnailService.shared
-        let pending = targets.filter { input in
-            guard requestedFileLists.insert("\(input.sourceID.uuidString)|\(input.hashString)").inserted else { return false }
-            return !TorrentThumbnailInput.isPreviewableVideo(input.filePath)
-        }
-        guard !pending.isEmpty else { return }
-        fileListTask?.cancel()
-        fileListTask = Task { @MainActor in
-            for input in pending {
-                guard !Task.isCancelled else { return }
-                await service.resolveFileList(hashString: input.hashString, sourceID: input.sourceID)
-            }
-        }
-    }
-
     isolated deinit {
         NotificationCenter.default.removeObserver(self)
         task?.cancel()
-        fileListTask?.cancel()
     }
 }

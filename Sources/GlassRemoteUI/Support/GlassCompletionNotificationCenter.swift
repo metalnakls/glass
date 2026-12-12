@@ -276,9 +276,8 @@ struct CompletionDeliveries {
 /// existing row's clipped rectangle; the probe never owns layout or input.
 struct CompletionVisibility: ViewModifier {
     let keys: Set<String>
-    var report: @MainActor (Set<String>, UUID, Bool) -> Void = {
-        GlassCompletionNotificationCenter.shared.setVisible($0, owner: $1, visible: $2)
-    }
+    let report: @MainActor (Set<String>, UUID, Bool) -> Void
+
     func body(content: Content) -> some View {
         content.background(CompletionVisibilityProbe(keys: keys, report: report))
     }

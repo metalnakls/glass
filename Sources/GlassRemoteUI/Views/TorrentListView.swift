@@ -27,6 +27,9 @@ struct TorrentListView: View {
     var commitRename: (TorrentSummary, UUID, String) -> Void = { _, _, _ in }
     let remove: (TorrentSummary, UUID, Bool) -> Void
     let removeSelected: (Bool) -> Void
+    var reportCompletionVisibility: @MainActor (Set<String>, UUID, Bool) -> Void = {
+        GlassCompletionNotificationCenter.shared.setVisible($0, owner: $1, visible: $2)
+    }
 
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.glassSampleArtwork) private var sampleArtwork
@@ -536,7 +539,7 @@ struct TorrentListView: View {
             commitRename: commitRename,
             remove: remove,
             toggleTransfers: { await toggleTransfers(for: row) }
-        ).modifier(CompletionVisibility(keys: completionKeys(for: row)))
+        ).modifier(CompletionVisibility(keys: completionKeys(for: row), report: reportCompletionVisibility))
 
     }
 
@@ -577,13 +580,14 @@ struct TorrentListView: View {
     }
 
     private var structureInput: TorrentListStructureInput {
+        let visible = visibleRecords
         return TorrentListStructureInput(
             revision: structureRevision,
-            recordIDs: visibleRecords.map(\.id),
+            recordIDs: visible.map(\.id),
             pendingRenameNames: pendingRenameNames,
-            unfinishedIDs: visibleRecords.filter { $0.isUnfinished }.map(\.id),
-            queuedIDs: TorrentListSection.queueCandidateIDs(in: visibleRecords),
-            sorting: sorting, sortInputs: visibleRecords.map { sorting.input(for: $0) }
+            unfinishedIDs: visible.filter { $0.isUnfinished }.map(\.id),
+            queuedIDs: TorrentListSection.queueCandidateIDs(in: visible),
+            sorting: sorting, sortInputs: visible.map { sorting.input(for: $0) }
         )
     }
 
@@ -718,6 +722,27 @@ struct TorrentListView: View {
 
 private struct TorrentListLiveRow: View {
     @State private var confirmsDataRequeue = false
+    @State private var resolvedArtwork: (request: FolderRequest, input: TorrentThumbnailInput)?
+    @Environment(\.glassSampleArtwork) private var sampleArtwork
+
+    private struct FolderRequest: Equatable {
+        let source: UUID
+        let hash: String
+        let name: String
+        let directory: String
+        let revision: Int
+    }
+
+    private var folderRequest: FolderRequest? {
+        guard !sampleArtwork, grid || density.showsIcon, folderID == nil,
+              let record = row.torrentRecord, !record.isAdding, record.isCompleted,
+              let directory = record.summary.downloadDir, !record.hashString.isEmpty,
+              !TorrentThumbnailInput.isPreviewableVideo(record.name),
+              record.sourceID == model.localSourceID || TorrentThumbnailService.shared.link(for: record.sourceID) != nil
+        else { return nil }
+        return FolderRequest(source: record.sourceID, hash: record.hashString, name: record.name,
+                             directory: directory, revision: TorrentThumbnailService.shared.revision)
+    }
     @State private var isSwiping = false
     @AppStorage("GlassList.showExtensions") private var showExtensions = false
     let row: TorrentListRowPresentation
@@ -747,7 +772,12 @@ private struct TorrentListLiveRow: View {
     private var artworkOverflow: CGFloat { density.showsIcon && !grid ? TorrentIconPose.leadingOverflow : 0 }
 
     var body: some View {
-        TorrentNativeSwipeRow(enabled: !grid, kind: row.torrentRecord?.isAdding == true ? .draft : .torrent, remove: removeRow, presentationChanged: { shown in
+        let request = folderRequest
+        let direct = row.torrentRecord.flatMap {
+            TorrentThumbnailInput.movie($0.summary, sourceID: $0.sourceID, isLocal: $0.sourceID == model.localSourceID)
+        }
+        let artwork = direct ?? (resolvedArtwork?.request == request ? resolvedArtwork?.input : nil)
+        return TorrentNativeSwipeRow(enabled: !grid, kind: row.torrentRecord?.isAdding == true ? .draft : .torrent, remove: removeRow, presentationChanged: { shown in
             isSwiping = shown
             swipePresentationChanged(shown)
         }) {
@@ -775,7 +805,7 @@ private struct TorrentListLiveRow: View {
             additionAccepted: row.torrentRecord?.additionAccepted ?? false,
             shareUnavailable: shareUnavailable,
             locateData: locateDataAction,
-            thumbnailInput: row.torrentRecord.flatMap { TorrentThumbnailInput.movie($0.summary, sourceID: $0.sourceID, isLocal: $0.sourceID == model.localSourceID) },
+            thumbnailInput: artwork,
             fileAction: fileAction,
             toggleTransfer: toggleTransfers
         )
@@ -783,6 +813,19 @@ private struct TorrentListLiveRow: View {
         .modifier(TorrentListRowChrome(isSelected: isSelected, isReordering: isReordering,
             isSwiping: isSwiping, grid: grid, rowHeight: rowHeight, artworkOverflow: artworkOverflow,
             elevationController: elevationController, select: select))
+        .background {
+            if let request, let record = row.torrentRecord {
+                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    .task(id: request) {
+                        let service = TorrentThumbnailService.shared
+                        let torrent = record.summary
+                        await service.resolveFileList(for: torrent, sourceID: request.source)
+                        guard !Task.isCancelled, let input = service.thumbnailInput(for: torrent, sourceID: request.source,
+                            isLocal: request.source == model.localSourceID) else { return }
+                        resolvedArtwork = (request, input)
+                    }
+            }
+        }
         .glassContextMenu(select: select) { contextMenuContent }
         .confirmationDialog(glassText("Delete downloaded data and keep the torrent in Queue?"),
                             isPresented: $confirmsDataRequeue, titleVisibility: .visible) {
@@ -941,17 +984,17 @@ extension TorrentSummary {
     }
 }
 
-/// Preview metadata changes update this invisible observer, not the whole library.
+/// Keep only stable record references here. Reading every summary would rebuild the
+/// entire prefetch array on each progress change, even far outside the viewport.
 private struct TorrentArtworkPrefetchObserver: View {
     let entries: [TorrentListEntry]
     let localSourceID: UUID
     let preloader: TorrentArtworkPreloader
 
     var body: some View {
-        let inputs = entries.map { entry -> TorrentThumbnailInput? in
+        let inputs = entries.map { entry -> TorrentArtworkPreloader.Source? in
             guard case let .torrent(row) = entry, let record = row.torrentRecord else { return nil }
-            return TorrentThumbnailInput.movie(record.summary, sourceID: record.sourceID,
-                isLocal: record.sourceID == localSourceID)
+            return TorrentArtworkPreloader.Source(record: record, isLocal: record.sourceID == localSourceID)
         }
         Color.clear
             .allowsHitTesting(false)

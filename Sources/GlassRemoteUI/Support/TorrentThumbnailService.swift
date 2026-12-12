@@ -1,4 +1,5 @@
 import System
+import SwiftUI
 import AppKit
 @preconcurrency import AVFoundation
 import MediaToolbox
@@ -26,11 +27,7 @@ struct TorrentThumbnailInput: Hashable, Sendable {
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Resolves the video path for a row without touching the network or the disk.
-    ///
-    /// A torrent name such as `Mosquito Coast` carries no media suffix, and multi-file torrents
-    /// nest the movie under a folder, so the resolved file list is consulted first. The torrent's
-    /// own name is used only when it already names a supported video. Nothing is ever guessed.
+    /// Fast path for directly named videos. Folder artwork needs an actual file list.
     static func movie(_ torrent: TorrentSummary, sourceID: UUID, isLocal: Bool = false) -> Self? {
         guard let directory = torrent.downloadDir else { return nil }
         let resolved = isPreviewableVideo(torrent.name) ? torrent.name : nil
@@ -119,9 +116,16 @@ final class TorrentThumbnailService {
     @ObservationIgnored private let images = NSCache<NSString, CachedThumbnail>()
     // Stable keys avoid repeating SHA-256 and hex formatting during row updates.
     @ObservationIgnored private var lookupKeys: [TorrentThumbnailInput: String] = [:]
-    /// Video path per torrent, filled in the background by the preloader. `nil` means "not resolved yet"
-    /// and `""` means "resolved, nothing previewable inside" so a torrent is only asked once.
-    @ObservationIgnored private var videoPaths: [String: String] = [:]
+    /// An empty path remembers a successful lookup with no playable video.
+    private struct VideoPath: Equatable {
+        let name: String?
+        let path: String
+        let length: UInt64?
+    }
+    @ObservationIgnored private var videoPaths: [String: VideoPath] = [:]
+    @ObservationIgnored private var fileListTail: Task<Void, Never>?
+    @ObservationIgnored private var fileListGeneration = 0
+    @ObservationIgnored private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     @ObservationIgnored private var failures: [String: Date] = [:]
     @ObservationIgnored private var pending: [String: Work] = [:]
     @ObservationIgnored private var queue: [String] = []
@@ -137,6 +141,7 @@ final class TorrentThumbnailService {
     private final class CachedThumbnail {
         let image: NSImage
         let stamp: ThumbnailStamp
+        var tint: SwiftUI.Color?
         init(image: NSImage, stamp: ThumbnailStamp) { self.image = image; self.stamp = stamp }
     }
 
@@ -161,6 +166,10 @@ final class TorrentThumbnailService {
         _ = NativeLocationIconCache.shared
         images.totalCostLimit = 16 * 1024 * 1024
         images.countLimit = 512
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.discardImages() }
+        }
+        pressure.activate()
         if let data = defaults.data(forKey: Self.defaultsKey),
            let saved = try? JSONDecoder().decode([String: TorrentThumbnailFolderLink].self, from: data) {
             links = saved
@@ -177,6 +186,7 @@ final class TorrentThumbnailService {
     }
 
     isolated deinit {
+        pressure.cancel()
         for token in notifications { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
 
@@ -194,48 +204,62 @@ final class TorrentThumbnailService {
 
     func attach(model: RemoteAppModel?) { self.model = model }
 
-    /// Resolves one torrent's file list without touching the inspector's selection cache.
-    func resolveFileList(hashString: String, sourceID: UUID) async {
-        guard let model, let files = try? await model.fetchFilesOnly(hashString: hashString, sourceID: sourceID) else { return }
-        noteFileList(files, forHashString: hashString, sourceID: sourceID)
+    // Visible rows own cancellation. A single serial lane skips rows that left the
+    // viewport before their turn. Failed or cancelled reads never become cache hits.
+    func resolveFileList(for torrent: TorrentSummary, sourceID: UUID) async {
+        guard needsFileList(torrent, sourceID: sourceID), !Task.isCancelled else { return }
+        let previous = fileListTail
+        let revision = revision
+        fileListGeneration &+= 1
+        let generation = fileListGeneration
+        let task = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled, let self, let model = self.model, revision == self.revision,
+                  self.needsFileList(torrent, sourceID: sourceID),
+                  let files = try? await model.fetchFilesOnly(hashString: torrent.hashString, sourceID: sourceID),
+                  !files.isEmpty, !Task.isCancelled, self.model === model, revision == self.revision else { return }
+            self.noteFileList(files, forHashString: torrent.hashString, sourceID: sourceID, name: torrent.name)
+        }
+        fileListTail = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if generation == fileListGeneration { fileListTail = nil }
     }
 
     private static func videoKey(sourceID: UUID, hashString: String) -> String { "\(sourceID.uuidString)|\(hashString)" }
-
     private static let videoPathLimit = 2048
 
-    /// The cached path takes precedence over a bare torrent name, so a torrent whose movie sits
-    /// inside a folder resolves from its file list instead of pointing at the folder itself.
+    private func video(for torrent: TorrentSummary, sourceID: UUID) -> VideoPath? {
+        guard let video = videoPaths[Self.videoKey(sourceID: sourceID, hashString: torrent.hashString)],
+              video.name == nil || video.name == torrent.name else { return nil }
+        return video
+    }
+
     func thumbnailInput(for torrent: TorrentSummary, sourceID: UUID, isLocal: Bool = false) -> TorrentThumbnailInput? {
-        guard let directory = torrent.downloadDir else { return nil }
-        let path = resolvedVideoPath(for: torrent.hashString, sourceID: sourceID)
-            ?? (TorrentThumbnailInput.isPreviewableVideo(torrent.name) ? torrent.name : nil)
-        guard let path, TorrentThumbnailInput.isSafeRelativePath(path) else { return nil }
+        guard let directory = torrent.downloadDir, let video = video(for: torrent, sourceID: sourceID),
+              !video.path.isEmpty else { return .movie(torrent, sourceID: sourceID, isLocal: isLocal) }
         return TorrentThumbnailInput(sourceID: sourceID, hashString: torrent.hashString,
-            downloadDirectory: directory, filePath: path, length: torrent.sizeWhenDone,
+            downloadDirectory: directory, filePath: video.path, length: video.length ?? torrent.sizeWhenDone,
             isComplete: torrent.isCompleted, isLocal: isLocal)
     }
 
-    /// Stores the best video path for a torrent. Opportunistic: rows never wait on it, and the
-    /// revision only moves when a row that previously showed a generic icon gains a real path.
     @discardableResult
-    func noteFileList(_ files: [TorrentFile], forHashString hashString: String, sourceID: UUID) -> Bool {
+    func noteFileList(_ files: [TorrentFile], forHashString hashString: String, sourceID: UUID, name: String? = nil) -> Bool {
         let key = Self.videoKey(sourceID: sourceID, hashString: hashString)
         let path = TorrentThumbnailInput.bestVideoPath(in: files) ?? ""
-        guard videoPaths[key] != path else { return false }
-        if videoPaths.count >= Self.videoPathLimit, videoPaths[key] == nil {
-            videoPaths.removeAll(keepingCapacity: true)
+        let value = VideoPath(name: name, path: path, length: files.first { $0.name == path }?.length)
+        guard videoPaths[key] != value else { return false }
+        if videoPaths.count >= Self.videoPathLimit, videoPaths[key] == nil, let first = videoPaths.keys.first {
+            videoPaths[first] = nil
         }
-        videoPaths[key] = path
-        revision &+= 1
+        videoPaths[key] = value
         return true
     }
 
-    /// A torrent whose name carries no media suffix needs its file list before a preview can resolve.
     func needsFileList(_ torrent: TorrentSummary, sourceID: UUID) -> Bool {
-        guard torrent.fileCount != 1, torrent.downloadDir != nil else { return false }
-        guard !TorrentThumbnailInput.isPreviewableVideo(torrent.name) else { return false }
-        return videoPaths[Self.videoKey(sourceID: sourceID, hashString: torrent.hashString)] == nil
+        guard !torrent.hashString.isEmpty, torrent.downloadDir != nil, torrent.isCompleted,
+              !TorrentThumbnailInput.isPreviewableVideo(torrent.name),
+              torrent.fileCount != 1 || (torrent.name as NSString).pathExtension.isEmpty else { return false }
+        return video(for: torrent, sourceID: sourceID) == nil
     }
 
     func isShareUnavailable(sourceID: UUID, directory: String?, isLocal: Bool) -> Bool {
@@ -344,29 +368,37 @@ final class TorrentThumbnailService {
         defaults.set(try JSONEncoder().encode(updated), forKey: Self.defaultsKey)
         links = updated
         lookupKeys.removeAll(keepingCapacity: true)
+        videoPaths.removeAll(keepingCapacity: true)
         images.removeAllObjects()
         failures.removeAll()
         cancelAll()
         revision &+= 1
     }
 
-    /// Rows pass the torrent-shaped input they were built with; the cached file list may point it
-    /// at the real video instead, so resolve before the cache key is derived.
-    private func resolved(_ input: TorrentThumbnailInput) -> TorrentThumbnailInput {
-        guard let path = resolvedVideoPath(for: input.hashString, sourceID: input.sourceID),
-              path != input.filePath else { return input }
-        return TorrentThumbnailInput(sourceID: input.sourceID, hashString: input.hashString,
-            downloadDirectory: input.downloadDirectory, filePath: path, length: input.length,
-            isComplete: input.isComplete, isLocal: input.isLocal, pixelSize: input.pixelSize)
+    func cachedImage(for input: TorrentThumbnailInput) -> NSImage? {
+        images.object(forKey: cacheKey(input) as NSString)?.image
     }
 
-    private func resolvedVideoPath(for hashString: String, sourceID: UUID) -> String? {
-        guard let path = videoPaths[Self.videoKey(sourceID: sourceID, hashString: hashString)],
-              !path.isEmpty else { return nil }
-        return path
+    func tint(for image: NSImage, input: TorrentThumbnailInput) -> Color {
+        let cached = images.object(forKey: cacheKey(input) as NSString)
+        if cached?.image === image, let tint = cached?.tint { return tint }
+        let tint = TorrentArtworkTint.color(image)
+        if cached?.image === image { cached?.tint = tint }
+        return tint
     }
 
-    func cachedImage(for input: TorrentThumbnailInput) -> NSImage? { images.object(forKey: cacheKey(resolved(input)) as NSString)?.image }
+    func discardImages() {
+        images.removeAllObjects()
+        lookupKeys.removeAll()
+        failures.removeAll()
+    }
+
+    static func decodedCost(_ image: NSImage) -> Int {
+        image.representations.reduce(0) { total, rep in
+            let row = max(rep.pixelsWide * 4, (rep as? NSBitmapImageRep)?.bytesPerRow ?? 0)
+            return total + row * rep.pixelsHigh
+        }
+    }
 
     func cachedArtwork(for input: TorrentThumbnailInput) -> NSImage? {
         if let exact = cachedImage(for: input) { return exact }
@@ -376,7 +408,6 @@ final class TorrentThumbnailService {
     }
 
     func image(for input: TorrentThumbnailInput) async -> NSImage? {
-        let input = resolved(input)
         let key = cacheKey(input)
         if let cached = images.object(forKey: key as NSString), Date().timeIntervalSince(cached.stamp.checked) < Self.freshness {
             return cached.image
@@ -404,7 +435,6 @@ final class TorrentThumbnailService {
     }
 
     func refresh(_ input: TorrentThumbnailInput) async {
-        let input = resolved(input)
         let key = cacheKey(input)
         images.removeObject(forKey: key as NSString)
         failures[key] = nil
@@ -568,7 +598,7 @@ final class TorrentThumbnailService {
 
     private func cache(_ result: ThumbnailDiskResult, key: String) -> NSImage? {
         guard let image = NSImage(data: result.data) else { return nil }
-        images.setObject(CachedThumbnail(image: image, stamp: result.stamp), forKey: key as NSString, cost: 72 * 72 * 4)
+        images.setObject(CachedThumbnail(image: image, stamp: result.stamp), forKey: key as NSString, cost: max(result.data.count, Self.decodedCost(image)))
         return image
     }
 

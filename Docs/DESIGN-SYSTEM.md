@@ -352,3 +352,37 @@ for the selection path and `python3 Scripts/check-motion-policy.py` for timing.
   the exact confirmed destination object to Trash and retries the rename; a
   changed token, source, or destination requires fresh review. Resolving the
   collision externally lets the next refresh finish the pending rename.
+
+### Inspector responsiveness and artwork
+
+The selection adapter passes the selected record or live group through to the
+Inspector. An uncached selection shows its name, size and progress immediately.
+Only the spinner or connection failure waits for the six-second deadline.
+Previous content is inaccessible during the handoff. Tune blur, Reduce Motion,
+native file selection, folder expansion and the current selection's edits stay
+under their existing owners.
+
+`TorrentSizeColumn` measures unique formatted labels once per set of file sizes,
+format and font. Group sections share the result. The Add browser uses the same
+measurement over its visible rows. `TorrentFileTreeCache` owns layout neighbors
+and depth while each refresh supplies current file telemetry.
+`TorrentInspectorHistory` retains up to 16 recent selections within a 16 MiB
+estimated history budget. Pressure discards history without removing the
+displayed snapshot.
+
+`TorrentArtworkPreloader` reads the buffered viewport from stable records.
+Realized artwork rows resolve completed folder names through a serial file-list
+queue. Direct video names do not need that request. Group folder flights retain
+their native artwork. A path result updates its requesting row. Mount and mapping
+changes still invalidate shared previews. The thumbnail cache charges backing
+pixels and caches the shadow tint with its image.
+
+Run the focused Inspector, thumbnail, list elevation, completion notification and
+model tests, followed by the full Swift suite. See [performance checks](PERFORMANCE.md)
+for the isolated timing fixture.
+
+`TorrentArtworkSlot` supplies compact, regular, group and grid dimensions to
+the hosted renderer and its native anchor. Those frames remain stable when
+the renderer moves between parents. `AppearancePreferences` observes each
+Tune key independently, updates both windows on writes and reconciles cached
+reads after reset, imported tuning or changes in UserDefaults.

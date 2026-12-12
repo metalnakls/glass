@@ -38,13 +38,13 @@ struct TorrentDraftRow: View {
         HStack(spacing: 0) {
             if columns.compact {
                 TorrentCompactIcon(name: name)
-                    .modifier(TorrentArtworkSurface())
+                    .modifier(TorrentArtworkSurface(slot: .compact))
                     .padding(.trailing, TorrentRowColumns.compactArtworkGap)
             } else if columns.showsArtwork {
                 TorrentFileIcon(fileName: name, isFolder: false)
-                    .frame(width: TorrentRowColumns.artworkWidth, height: 42)
+                    .torrentArtworkFrame(.regular)
                     .modifier(TorrentIconPersonality(role: .document))
-                    .modifier(TorrentArtworkSurface())
+                    .modifier(TorrentArtworkSurface(slot: .regular))
                     .padding(.trailing, TorrentRowColumns.artworkGap)
             }
 
@@ -76,8 +76,8 @@ struct TorrentDraftRow: View {
             TorrentFileIcon(fileName: name, isFolder: false)
                 .modifier(TorrentIconPersonality(role: .document, grid: true))
                 .scaleEffect(1.4)
-                .frame(width: 64, height: TorrentIconGridMetrics.artworkHeight)
-                .modifier(TorrentArtworkSurface())
+                .torrentArtworkFrame(.grid)
+                .modifier(TorrentArtworkSurface(slot: .grid))
             Text(name)
                 .modifier(TorrentViewModeLabelFade())
                 .font(.body)

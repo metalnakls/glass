@@ -83,9 +83,31 @@ struct TorrentViewModeLabelFade: ViewModifier {
     }
 }
 
+/// Explicit slots match the live and draft artwork frames. A nested hosting
+/// view should not need a second SwiftUI layout pass to rediscover these sizes.
+enum TorrentArtworkSlot: CaseIterable {
+    case compact, regular, group, grid
+
+    @MainActor var size: CGSize {
+        switch self {
+        case .compact: CGSize(width: TorrentRowColumns.compactArtworkWidth, height: TorrentRowColumns.compactArtworkWidth)
+        case .regular: CGSize(width: TorrentRowColumns.artworkWidth, height: 42)
+        case .group: CGSize(width: TorrentRowColumns.artworkWidth, height: 48)
+        case .grid: CGSize(width: 64, height: TorrentIconGridMetrics.artworkHeight)
+        }
+    }
+}
+
+extension View {
+    func torrentArtworkFrame(_ slot: TorrentArtworkSlot) -> some View {
+        frame(width: slot.size.width, height: slot.size.height)
+    }
+}
+
 /// Hosts the actual artwork renderer so it can survive replacement of its List
 /// or grid parent. No bitmap capture and no cross-host matchedGeometryEffect.
 struct TorrentArtworkSurface: ViewModifier {
+    let slot: TorrentArtworkSlot
     @Environment(\.torrentArtworkTransition) private var context
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var direction
@@ -96,7 +118,7 @@ struct TorrentArtworkSurface: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         if let context {
-            TorrentArtworkAnchor(context: context, content: AnyView(content
+            TorrentArtworkAnchor(context: context, size: slot.size, content: AnyView(content
                 .environment(\.torrentArtworkTransition, nil)
                 .environment(\.colorScheme, colorScheme)
                 .environment(\.layoutDirection, direction)
@@ -109,11 +131,12 @@ struct TorrentArtworkSurface: ViewModifier {
 
 private struct TorrentArtworkAnchor: NSViewRepresentable {
     let context: TorrentArtworkTransitionContext
+    let size: CGSize
     let content: AnyView
     func makeNSView(context: Context) -> ArtworkAnchorView { ArtworkAnchorView() }
     func updateNSView(_ view: ArtworkAnchorView, context: Context) { view.update(self.context, content: content) }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ArtworkAnchorView, context: Context) -> CGSize? {
-        nsView.host?.fittingSize
+        size
     }
     static func dismantleNSView(_ view: ArtworkAnchorView, coordinator: ()) { view.detach() }
 }
@@ -137,7 +160,7 @@ final class ArtworkAnchorView: NSView {
         pendingContent = content
         if host == nil {
             let renderer = NSHostingView(rootView: content)
-            renderer.sizingOptions = [.intrinsicContentSize]
+            renderer.sizingOptions = []
             renderer.frame = bounds
             renderer.autoresizingMask = [.width, .height]
             renderer.wantsLayer = true

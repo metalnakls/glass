@@ -1,0 +1,181 @@
+import AppKit
+import Darwin
+import GlassRemoteCore
+@testable import GlassRemoteServices
+@testable import GlassRemoteUI
+import SwiftUI
+import Testing
+
+/// Run separately from the parallel UI suite. Wall-clock values are diagnostics,
+/// not pass/fail thresholds on a shared development computer.
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["GLASS_BENCHMARK"] == "1"))
+struct GlassPerformanceTests {
+    private func report(_ name: String, _ times: [Double]) {
+        let sorted = times.sorted()
+        print("GLASS_BENCH \(name) n=\(times.count) ms median=\(sorted[times.count / 2]) p95=\(sorted[(times.count - 1) * 95 / 100]) max=\(sorted.last!)")
+    }
+
+    private func milliseconds(since start: UInt64) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+    }
+
+    @Test func inspector() {
+        for count in [100, 1_000, 10_000] {
+            let sizes = (1...count).map { UInt64(($0 * 15_485_863) % 8_900_000_000 + 10_000) }
+            var cold = [Double](), warm = [Double]()
+            for _ in 0..<9 {
+                autoreleasepool {
+                    let column = TorrentSizeColumn()
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    let label = column.widest(sizes)
+                    cold.append(milliseconds(since: start))
+                    let refresh = DispatchTime.now().uptimeNanoseconds
+                    let again = column.widest(sizes.map { $0 })
+                    warm.append(milliseconds(since: refresh))
+                    #expect(label == again && column.measurementCount == 1)
+                }
+            }
+            report("sizes-\(count)-cold", cold)
+            report("sizes-\(count)-warm", warm)
+        }
+    }
+
+    private func residentBytes() throws -> UInt64 {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.stride)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        try #require(status == KERN_SUCCESS)
+        return info.resident_size
+    }
+
+    @MainActor @Observable final class Selection { var id: String? }
+
+    @Test func library() async throws {
+        _ = NSApplication.shared
+        let sample = TorrentTestSessionState()
+        let model = sample.model
+        let records = (0..<250).map { id in
+            TorrentRecord(TorrentSummary(id: id, hashString: "fixture-\(id)", name: "Movie \(id).mkv", status: 0,
+                percentDone: id < 100 ? 0.5 : 1, rateDownload: 0, rateUpload: 0, sizeWhenDone: 100,
+                leftUntilDone: id < 100 ? 50 : 0, eta: -1, uploadRatio: 0, peersConnected: nil, downloadDir: nil),
+                sourceID: model.localSourceID)
+        }
+        let selection = Selection()
+        let presentation = TorrentListPresentationModel()
+        let list = TorrentListView(model: model, platformIntegration: UnavailableGlassPlatformIntegration.shared,
+            records: records, drafts: [], structureRevision: 1, pendingRenameNames: [:], pendingRenameOldNames: [:],
+            selection: Binding(get: { selection.id }, set: { selection.id = $0 }), presentation: presentation,
+            revealSelectionToken: UUID(), remove: { _, _, _ in }, removeSelected: { _ in },
+            reportCompletionVisibility: { _, _, _ in })
+        let window = NSWindow(contentRect: .init(x: -2500, y: -2500, width: 680, height: 540),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: list)
+        window.contentView = host
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews { if let table = findTable(child) { return table } }
+            return nil
+        }
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let table = findTable(host), table.numberOfRows >= records.count { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let table = try #require(findTable(host))
+        try #require(table.numberOfRows >= records.count)
+        let scroll = try #require(table.enclosingScrollView)
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        var rss = [try residentBytes()]
+        for pass in 0..<3 {
+            var steps = [Double](), selections = [Double](), scrollCPU = [Double](), selectCPU = [Double]()
+            for step in 0..<120 {
+                let y = CGFloat(min(step, 120 - step)) * 44 + origin.y
+                let start = DispatchTime.now().uptimeNanoseconds
+                let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                clip.scroll(to: CGPoint(x: origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+                host.layoutSubtreeIfNeeded()
+                scrollCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1_000_000)
+                steps.append(milliseconds(since: start))
+                if step % 6 == 0 {
+                    let range = table.rows(in: table.visibleRect)
+                    try #require(range.location != NSNotFound && range.length > 2)
+                    let row = range.location + 2
+                    try #require(row < table.numberOfRows)
+                    let begin = DispatchTime.now().uptimeNanoseconds
+                    let cpuBegin = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    host.layoutSubtreeIfNeeded()
+                    selectCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuBegin) / 1_000_000)
+                    selections.append(milliseconds(since: begin))
+                }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            #expect(selection.id != nil)
+            report("scroll-\(pass)", steps)
+            report("select-\(pass)", selections)
+            report("scroll-cpu-\(pass)", scrollCPU)
+            report("select-cpu-\(pass)", selectCPU)
+            try await Task.sleep(for: .milliseconds(350))
+            rss.append(try residentBytes())
+        }
+        let cpu = clock()
+        let start = DispatchTime.now().uptimeNanoseconds
+        try await Task.sleep(for: .seconds(3))
+        let elapsed = milliseconds(since: start)
+        let cpuMS = Double(clock() - cpu) * 1000 / Double(CLOCKS_PER_SEC)
+        print("GLASS_BENCH test host RSS bytes \(rss) idle CPU percent \(100 * cpuMS / elapsed)")
+    }
+}
+
+@MainActor
+struct InspectorPresentationTests {
+    @Test(arguments: [false, true]) func uncachedSelection(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let sample = TorrentTestSessionState()
+        let model = sample.model
+        await model.refresh(sourceID: model.localSourceID)
+        let record = try #require(model.allTorrentRecords.first { $0.name == "Archive" })
+        let inspector = TorrentInspectorView(model: model, platformIntegration: UnavailableGlassPlatformIntegration.shared,
+            sourceID: model.localSourceID, selectedRecord: record, selectedTorrentGroup: nil)
+        let window = NSWindow(contentRect: .init(x: -2500, y: -2500, width: dark ? 340 : 260, height: 440),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: inspector.environment(\.colorScheme, dark ? .dark : .light)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        #expect(model.selectedTorrentDetails == nil)
+        func containsSpinner(_ view: NSView) -> Bool {
+            if view is NSProgressIndicator { return true }
+            for child in view.subviews where containsSpinner(child) { return true }
+            return false
+        }
+        #expect(!containsSpinner(host))
+        if let directory = ProcessInfo.processInfo.environment["GLASS_INSPECTOR_SNAPSHOTS"] {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(dark ? "dark.png" : "light.png"))
+        }
+        await model.loadDetails(for: record.summary, sourceID: model.localSourceID)
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if model.selectedTorrentDetails?.files.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.selectedTorrentDetails?.files.count == 3)
+    }
+}

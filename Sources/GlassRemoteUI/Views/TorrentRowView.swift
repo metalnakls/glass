@@ -53,8 +53,8 @@ struct TorrentRowView: View, Equatable {
         Group {
             if grid {
                 VStack(spacing: TorrentIconGridMetrics.spacing) {
-                    leadingIcon.modifier(TorrentIconPersonality(role: iconRole, position: iconPosition, enabled: groupIsExpanded == nil, grid: true)).scaleEffect(1.4).frame(width: 64, height: TorrentIconGridMetrics.artworkHeight)
-                        .modifier(TorrentArtworkSurface())
+                    leadingIcon.modifier(TorrentIconPersonality(role: iconRole, position: iconPosition, enabled: groupIsExpanded == nil, grid: true)).scaleEffect(1.4).torrentArtworkFrame(.grid)
+                        .modifier(TorrentArtworkSurface(slot: .grid))
                     Text(displayName(torrent.name)).textCase(nil).font(.body).lineLimit(2).multilineTextAlignment(.center)
                         .frame(height: TorrentIconGridMetrics.titleHeight, alignment: .top)
                         .modifier(TorrentViewModeLabelFade())
@@ -98,12 +98,12 @@ struct TorrentRowView: View, Equatable {
     private var row: some View {
         HStack(alignment: .center, spacing: 0) {
             if density == .compact {
-                compactIcon.modifier(TorrentArtworkSurface()).padding(.trailing, TorrentRowColumns.compactArtworkGap)
+                compactIcon.modifier(TorrentArtworkSurface(slot: .compact)).padding(.trailing, TorrentRowColumns.compactArtworkGap)
             } else if density.showsIcon {
                 interactiveLeadingIcon
                     .frame(width: TorrentRowColumns.artworkWidth)
                     .modifier(TorrentIconPersonality(role: iconRole, position: iconPosition, enabled: groupIsExpanded == nil))
-                    .modifier(TorrentArtworkSurface())
+                    .modifier(TorrentArtworkSurface(slot: groupIsExpanded == nil ? .regular : .group))
                     .background {
                         if let folderMotion, groupIsExpanded != nil || folderID != nil {
                             TorrentFolderLandingAnchor(controller: folderMotion, id: folderID ?? torrentGroupLandingID, pose: TorrentIconPose.forRole(iconRole, position: iconPosition))
@@ -187,7 +187,7 @@ struct TorrentRowView: View, Equatable {
                 ZStack {
                     if !groupIsExpanded {
                         GroupFolderFanIcon(count: groupCount, controller: folderMotion, ids: folderIDs)
-                            .frame(width: 36, height: 42)
+                            .torrentArtworkFrame(.regular)
                             .modifier(TorrentIconPersonality(role: .fan, position: iconPosition, grid: grid))
                             .transition(.identity)
                     }
@@ -195,13 +195,13 @@ struct TorrentRowView: View, Equatable {
                     // conditional view immediately made it disappear abruptly.
                     Image(systemName: "chevron.down")
                         .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 48)
+                        .torrentArtworkFrame(.group)
                         .offset(x: !grid ? TorrentIconPose.forRole(.fan, position: iconPosition).x : 0)
                         .opacity(groupIsExpanded ? 1 : 0)
                         .glassMotion(.replacement, value: groupIsExpanded)
                         .accessibilityHidden(!groupIsExpanded)
                 }
-                .frame(width: 36, height: 48)
+                .torrentArtworkFrame(.group)
                 .contentShape(Rectangle().inset(by: -12))
             }
             .buttonStyle(.plain)
@@ -214,10 +214,10 @@ struct TorrentRowView: View, Equatable {
                 .frame(width: 36, height: 36)
                 .transaction { $0.animation = nil }
                 .transition(.identity)
-                .frame(width: 36, height: 42)
+                .torrentArtworkFrame(.regular)
         } else {
             TorrentFileIcon(fileName: torrent.name, isFolder: isFolderLike, thumbnailInput: thumbnailInput)
-                .frame(width: 36, height: 42, alignment: .center)
+                .torrentArtworkFrame(.regular)
         }
         }
     }
@@ -229,7 +229,7 @@ struct TorrentRowView: View, Equatable {
         )
         .font(.system(size: 19, weight: .medium))
         .foregroundStyle(.secondary)
-        .frame(width: 36, height: 42, alignment: .center)
+        .torrentArtworkFrame(.regular)
     }
 
     private var activityIdentity: String? {
@@ -695,12 +695,14 @@ struct TorrentFileIcon: View {
                     return
                 }
                 guard let input = thumbnailInput, !isFolder else { thumbnail = nil; return }
-                thumbnail = TorrentThumbnailService.shared.cachedImage(for: input)
-                if let thumbnail { artworkTint = TorrentArtworkTint.color(thumbnail) }
-                let image = await TorrentThumbnailService.shared.image(for: input)
-                guard !Task.isCancelled else { return }
+                let service = TorrentThumbnailService.shared
+                let cached = service.cachedImage(for: input)
+                thumbnail = cached
+                if let cached { artworkTint = service.tint(for: cached, input: input) }
+                let image = await service.image(for: input)
+                guard !Task.isCancelled, image !== cached else { return }
                 thumbnail = image
-                if let image { artworkTint = TorrentArtworkTint.color(image) }
+                if let image { artworkTint = service.tint(for: image, input: input) }
             }
         }
     }

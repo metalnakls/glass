@@ -184,24 +184,54 @@ struct TorrentThumbnailTests {
             directory: "/downloads", filePath: "../Escape.mkv") == nil)
     }
 
-    @Test("the cache reports change once and remembers resolved torrents")
-    func cacheRevisionAndBounding() {
+    @Test("a cancelled folder lookup can be retried on the same service")
+    func folderLookupRetry() async throws {
+        let sample = TorrentTestSessionState()
+        let model = sample.model
         let service = makeService()
-        let sourceID = UUID()
+        service.attach(model: model)
+        let source = model.localSourceID
+        await model.refresh(sourceID: source)
+        let torrent = try #require(model.allTorrentRecords.first { $0.name == "Archive" }?.summary)
+        let cancelled = Task { await service.resolveFileList(for: torrent, sourceID: source) }
+        cancelled.cancel()
+        await cancelled.value
+        #expect(service.needsFileList(torrent, sourceID: source))
+        await service.resolveFileList(for: torrent, sourceID: source)
+        let input = try #require(service.thumbnailInput(for: torrent, sourceID: source, isLocal: true))
+        #expect(input.filePath.hasPrefix("Archive/Films/"))
+        #expect(input.filePath.hasSuffix(".mkv"))
+        #expect(!service.needsFileList(torrent, sourceID: source))
+    }
+
+    @Test("folder paths update only the requesting row and expire on rename")
+    func scopedArtwork() {
+        let service = makeService()
+        let source = UUID()
         let torrent = summary(name: "Mosquito Coast", fileCount: 1)
         let revision = service.revision
         let files = [file("Mosquito Coast/Mosquito Coast.mkv", 1_000)]
-        #expect(!service.needsFileList(torrent, sourceID: sourceID))
-        #expect(service.needsFileList(summary(name: "Mosquito Coast", fileCount: nil), sourceID: sourceID))
-        #expect(service.noteFileList(files, forHashString: torrent.hashString, sourceID: sourceID))
-        #expect(service.revision == revision + 1)
-        // The same list again must not invalidate rows.
-        #expect(!service.noteFileList(files, forHashString: torrent.hashString, sourceID: sourceID))
-        #expect(service.revision == revision + 1)
-        #expect(!service.needsFileList(torrent, sourceID: sourceID))
-        // Named videos and single-file torrents never need the list in the first place.
-        #expect(!service.needsFileList(summary(name: "Movie.mkv", fileCount: 1), sourceID: sourceID))
-        #expect(!service.needsFileList(summary(name: "Single", fileCount: 1), sourceID: sourceID))
+        #expect(service.needsFileList(torrent, sourceID: source))
+        #expect(service.needsFileList(summary(name: "Show", fileCount: nil), sourceID: source))
+        #expect(service.noteFileList(files, forHashString: torrent.hashString, sourceID: source, name: torrent.name))
+        #expect(service.revision == revision)
+        #expect(!service.noteFileList(files, forHashString: torrent.hashString, sourceID: source, name: torrent.name))
+        #expect(!service.needsFileList(torrent, sourceID: source))
+        #expect(service.thumbnailInput(for: torrent, sourceID: source)?.length == 1_000)
+        #expect(service.needsFileList(summary(name: "Renamed", fileCount: 1), sourceID: source))
+        #expect(service.needsFileList(torrent, sourceID: UUID()))
+        #expect(!service.needsFileList(summary(name: "Movie.mkv", fileCount: 1), sourceID: source))
+        #expect(!service.needsFileList(summary(name: "Single.zip", fileCount: 1), sourceID: source))
+    }
+
+    @Test("cache budget uses backing pixels, independent of point size", arguments: [72, 1024])
+    func decodedBytes(pixels: Int) throws {
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: pixels * 4, bitsPerPixel: 32))
+        let image = NSImage(size: NSSize(width: 36, height: 36))
+        image.addRepresentation(rep)
+        #expect(TorrentThumbnailService.decodedCost(image) == pixels * pixels * 4)
     }
 
     private func makeService() -> TorrentThumbnailService {
