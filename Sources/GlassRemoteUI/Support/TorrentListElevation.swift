@@ -1,16 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `accessibilityDisplayShouldReduceMotion` is an Objective-C property read that
-/// crosses into AppKit on every call. The scroll paths below ask for it once per
-/// visible row per frame, so the answer is cached and refreshed only when the
-/// system setting actually changes.
-/// `accessibilityDisplayShouldReduceMotion` is an Objective-C property read that crosses into AppKit
-/// on every call. The scroll paths ask for it once per visible row per frame, so the answer is cached
-/// and refreshed only when the setting actually changes.
-///
-/// The cache is a plain lock rather than actor-isolated state because it is read from SwiftUI's
-/// nonisolated keyframe closures as well as from main-actor view code.
+/// Shared accessibility setting for SwiftUI and native animations.
 public enum ReduceMotion {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -32,7 +23,7 @@ public enum ReduceMotion {
 
     /// Observe `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification`.
     public static func startObserving() {
-        let center = NotificationCenter.default
+        let center = NSWorkspace.shared.notificationCenter
         lock.lock()
         if let token { center.removeObserver(token) }
         token = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -68,43 +59,39 @@ struct TorrentCardGeometry: Equatable {
     var trailing: CGFloat
 }
 
-/// Draw the shadow above the table's row clipping, while SwiftUI draws the card
-/// behind its content. Native selection, virtualization and hit testing stay intact.
-struct TorrentListElevationAnchor: NSViewRepresentable {
+/// The List owns selection. Resolve its native slot and section offsets together
+/// from the same layout snapshot, even while AppKit is recycling row hosts.
+struct TorrentSelectionTarget: Equatable {
+    let id: String?
+    let row: Int?
+    let rowCount: Int
+}
+
+/// Discover the owning table when a row enters the window. This bridge has no
+/// row identity, geometry callbacks or registration work during scrolling.
+struct TorrentListTableAnchor: NSViewRepresentable {
     let controller: TorrentListElevationController
-    let rowID: String
-    let selected: Bool
+
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) {
         view.controller = controller
-        view.rowID = rowID
-        view.selected = selected
-        view.connect()
+        if controller.table == nil { view.connect() }
     }
+
     final class Anchor: NSView {
         weak var controller: TorrentListElevationController?
-        var selected = false
-        var rowID = ""
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        fileprivate weak var registeredController: TorrentListElevationController?
-        fileprivate var registeredID: String?
-        override func layout() { super.layout(); connect() }
-        override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); connect() }
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connect() }
-        override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); connect() }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            connect()
+        }
+
         func connect() {
+            guard window != nil else { return }
             var ancestor = superview
             while let view = ancestor {
                 if let table = view as? NSTableView {
-                    // The selected card is drawn by the elevation surface, so
-                    // AppKit's own highlight and focus ring are both unwanted.
-                    // This runs per row and is the only place that can reach the
-                    // table before it draws.
-                    table.selectionHighlightStyle = .none
-                    table.focusRingType = .none
-                    table.gridStyleMask = []
                     controller?.attach(table)
-                    controller?.register(self)
                     return
                 }
                 ancestor = view.superview
@@ -115,40 +102,77 @@ struct TorrentListElevationAnchor: NSViewRepresentable {
 
 @MainActor
 final class TorrentListElevationController: NSObject {
-    private weak var table: NSTableView?
-    private weak var selectedAnchor: NSView?
-    private let overlay = ElevationOverlay()
-    private let surface = SelectionSurfaceHost(rootView: SelectionSurface(settings: TorrentShadowSettings(), entrance: 0, motion: 0))
-    private var surfaceVisible = false
-    private var entrance = 0
-    private var motion = 0
-    private var selectedID: String?
-    private var selectedAnchorID: String?
-    private let anchors = NSMapTable<NSString, TorrentListElevationAnchor.Anchor>(keyOptions: .strongMemory, valueOptions: .weakMemory)
+    fileprivate private(set) weak var table: NSTableView?
+    private let surface = TorrentSelectionSurface()
+    private var target: TorrentSelectionTarget?
     private var settings = TorrentShadowSettings()
     private var cardGeometry: TorrentCardGeometry?
     private var isReordering = false
-    func setReordering(_ active: Bool) { isReordering = active; update(animated: false) }
     private var swipingID: String?
+    private var refreshTask: Task<Void, Never>?
+    private var tableAttached: ((NSTableView) -> Void)?
+
+    func setReordering(_ active: Bool) {
+        isReordering = active
+        update(animated: false)
+    }
+
+    func setSwiping(_ id: String?) {
+        swipingID = id
+        update(animated: false)
+    }
+
     func configureGeometry(_ geometry: TorrentCardGeometry) {
         cardGeometry = geometry
         update(animated: false)
     }
-    func setSwiping(_ id: String?) { swipingID = id; scheduleRefresh() }
-    private var rowIDs: [String?] = []
-    private var rowIndices: [String: Int] = [:]
-    private var refreshTask: Task<Void, Never>?
-    private var lastSurfaceSettings: TorrentShadowSettings?
-    func setRows(_ ids: [String?]) {
-        guard rowIDs != ids else { return }
-        rowIDs = ids
-        rowIndices.removeAll(keepingCapacity: true)
-        for (index, id) in ids.enumerated() {
-            if let id { rowIndices[id] = index }
-        }
+
+    func configure(_ settings: TorrentShadowSettings) {
+        self.settings = settings
+        update(animated: false)
+    }
+
+    func setSelection(_ next: TorrentSelectionTarget) {
+        let changed = target?.id != next.id
+        target = next
+        update(animated: changed)
+        // Inserts and moves can publish their identity before native layout.
+        if !changed || table?.numberOfRows != next.rowCount { scheduleRefresh() }
+    }
+
+    func observeTable(_ callback: @escaping (NSTableView) -> Void) {
+        tableAttached = callback
+        if let table { callback(table) }
+    }
+
+    func attach(_ table: NSTableView) {
+        guard self.table !== table, let scroll = table.enclosingScrollView else { return }
+        detach()
+        self.table = table
+        GlassNativeScrollerStyle.apply(to: scroll)
+        tableAttached?(table)
+        table.floatsGroupRows = false
+        table.gridStyleMask = []
+        table.selectionHighlightStyle = .none
+        table.focusRingType = .none
+        table.intercellSpacing.height = 0
+        table.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleRefresh),
+            name: NSView.frameDidChangeNotification, object: table)
+        table.addSubview(surface, positioned: .below, relativeTo: nil)
         scheduleRefresh()
     }
-    private func scheduleRefresh() {
+
+    func detach() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        NotificationCenter.default.removeObserver(self)
+        surface.hide(duration: 0)
+        surface.removeFromSuperview()
+        table = nil
+    }
+
+    @objc func scheduleRefresh() {
         guard refreshTask == nil else { return }
         refreshTask = Task { @MainActor [weak self] in
             await Task.yield()
@@ -157,429 +181,173 @@ final class TorrentListElevationController: NSObject {
             self.update(animated: false)
         }
     }
-    private var movementViews: [NSView] = []
-    func configure(_ settings: TorrentShadowSettings) {
-        self.settings = settings
-        update(animated: false)
-    }
 
-    private var tableAttached: ((NSTableView) -> Void)?
-    func observeTable(_ callback: @escaping (NSTableView) -> Void) {
-        tableAttached = callback
-        if let table { callback(table) }
-    }
-
-    func attach(_ table: NSTableView) {
-        guard self.table !== table, let scroll = table.enclosingScrollView else { return }
-        GlassNativeScrollerStyle.apply(to: scroll)
-        detach()
-        self.table = table
-        tableAttached?(table)
-        table.floatsGroupRows = false
-        table.gridStyleMask = []
-        table.selectionHighlightStyle = .none
-        table.focusRingType = .none
-        table.intercellSpacing = NSSize(width: table.intercellSpacing.width, height: 0)
-        table.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(rowGeometryChanged), name: NSView.frameDidChangeNotification, object: table)
-        table.addSubview(surface, positioned: .above, relativeTo: nil)
-        scroll.addSubview(overlay, positioned: .above, relativeTo: scroll.contentView)
-        scroll.contentView.postsBoundsChangedNotifications = true
-        scroll.contentView.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.frameDidChangeNotification, object: scroll.contentView)
-    }
-    func select(_ anchor: NSView) {
-        let id = (anchor as? TorrentListElevationAnchor.Anchor)?.rowID
-        let changed = selectedAnchorID != id
-        let anchorChanged = selectedAnchor !== anchor
-        selectedAnchor = anchor
-        selectedAnchorID = id
-        if changed || anchorChanged {
-            for view in movementViews { NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: view); NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: view) }
-            movementViews.removeAll()
-            var ancestor: NSView? = anchor
-            while let view = ancestor, view !== table {
-                view.postsFrameChangedNotifications = true
-                view.postsBoundsChangedNotifications = true
-                NotificationCenter.default.addObserver(self, selector: #selector(rowGeometryChanged), name: NSView.frameDidChangeNotification, object: view)
-                NotificationCenter.default.addObserver(self, selector: #selector(rowGeometryChanged), name: NSView.boundsDidChangeNotification, object: view)
-                movementViews.append(view)
-                ancestor = view.superview
-            }
-        }
-        update(animated: changed)
-    }
-    func register(_ anchor: TorrentListElevationAnchor.Anchor) {
-        // A recycled host knows its previous identity; no scan of every host
-        // is needed for each registration or layout callback.
-        if anchor.registeredController === self, let oldID = anchor.registeredID,
-           oldID != anchor.rowID, anchors.object(forKey: oldID as NSString) === anchor {
-            anchors.removeObject(forKey: oldID as NSString)
-        }
-        if anchors.object(forKey: anchor.rowID as NSString) !== anchor {
-            anchors.setObject(anchor, forKey: anchor.rowID as NSString)
-        }
-        anchor.registeredController = self
-        anchor.registeredID = anchor.rowID
-        scheduleRefresh()
-        guard anchor.rowID == selectedID else { return }
-        if selectedAnchor !== anchor || selectedAnchorID != anchor.rowID { select(anchor) }
-    }
-    func setSelection(_ id: String?) {
-        selectedID = id
-        guard let id else { clear(); return }
-        if let anchor = anchors.object(forKey: id as NSString), anchor.rowID == id, anchor.window != nil {
-            select(anchor)
-        } else {
-            selectedAnchor = nil
-            selectedAnchorID = nil
-            update(animated: true)
-        }
-    }
-    func clear() { selectedAnchor = nil; selectedAnchorID = nil; update(animated: true) }
-    func detach() {
-        refreshTask?.cancel()
-        refreshTask = nil
-        lastSurfaceSettings = nil
-        NotificationCenter.default.removeObserver(self)
-        movementViews.removeAll()
-        overlay.removeFromSuperview()
-        surface.removeFromSuperview()
-        surfaceVisible = false
-        table = nil
-        selectedAnchor = nil
-        selectedAnchorID = nil
-        anchors.removeAllObjects()
-    }
-    @objc private func rowGeometryChanged() { scheduleRefresh() }
-    @objc private func scrolled() {
-        surface.layer?.removeAnimation(forKey: "glide")
-        overlay.cancelMotion()
-        update(animated: false)
-    }
     static func resizedHighlight(_ rect: CGRect, adjustment: Double) -> CGRect {
         let width = max(1, rect.width + adjustment)
         return CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
     }
+
     private func update(animated: Bool) {
-        guard let table, let clip = table.enclosingScrollView?.contentView else { return }
-        if overlay.frame != clip.frame { overlay.frame = clip.frame }
-        guard !isReordering, let selectedID, selectedID != swipingID, table.numberOfRows == rowIDs.count,
-              let rowIndex = rowIndices[selectedID] else {
-            surface.layer?.removeAnimation(forKey: "glide")
-            surface.layer?.removeAnimation(forKey: "appear")
-            surface.layer?.opacity = 0
-            surfaceVisible = false
-            overlay.show(nil, settings: settings, animated: animated)
+        guard let table else { return }
+        guard !isReordering, let target, let id = target.id, id != swipingID,
+              let row = target.row, table.numberOfRows == target.rowCount,
+              (0..<target.rowCount).contains(row) else {
+            surface.hide(duration: animated ? settings.easeOut : 0)
             return
         }
-        // Selection is an identity, not the last frame reported by a recycled
-        // SwiftUI host. Native row bounds also keep expansion and resizing in sync.
-        let nativeRow = table.rect(ofRow: rowIndex)
-        guard !nativeRow.isEmpty else { return }
-        var surfaceRect = nativeRow.insetBy(dx: 0, dy: TorrentCardGeometry.verticalInset)
+        var rect = table.rect(ofRow: row).insetBy(dx: 0, dy: TorrentCardGeometry.verticalInset)
+        guard !rect.isEmpty else { surface.hide(duration: 0); return }
         if let geometry = cardGeometry {
-            surfaceRect.origin.x = geometry.leading
-            surfaceRect.size.width = max(0, table.bounds.width - geometry.leading - geometry.trailing)
+            rect.origin.x = geometry.leading
+            rect.size.width = max(1, table.bounds.width - geometry.leading - geometry.trailing)
         }
-        // Swiping moves the foreground horizontally, while row placement stays native.
-        if swipingID == selectedID,
-           let anchor = anchors.object(forKey: selectedID as NSString),
-           anchor.rowID == selectedID, anchor.window === table.window {
-            let anchorRect = table.convert(anchor.bounds, from: anchor)
-            surfaceRect.origin.x = anchorRect.minX
-        }
-        surfaceRect = Self.resizedHighlight(surfaceRect, adjustment: settings.highlightWidth)
-        let rect = overlay.convert(surfaceRect, from: table)
-        let visible = rect.intersects(overlay.bounds)
-        let previous = surface.layer?.presentation()?.frame ?? surface.frame
-        let previousOpacity = surface.layer?.presentation()?.opacity ?? surface.layer?.opacity ?? 0
-        let wasVisible = surfaceVisible && previous.intersects(table.visibleRect) && previousOpacity > 0.01
-        let previousPosition = surface.layer?.presentation()?.position ?? surface.layer?.position
-        let geometryChanged = surface.frame != surfaceRect
-        let settingsChanged = lastSurfaceSettings != settings
-        let continueGlide = geometryChanged && surface.layer?.animation(forKey: "glide") != nil
-        let animateMovement = animated || continueGlide
-        // A layout pass at the destination must not reset an in-flight glide.
-        if !geometryChanged && !settingsChanged && visible == surfaceVisible {
-            // The row frame stays fixed in document coordinates while scrolling
-            // moves its shadows through the viewport.
-            overlay.show(rect, settings: settings, animated: false)
-            return
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if geometryChanged { surface.frame = surfaceRect }
-        surface.layer?.opacity = visible ? 1 : 0
-        if visible && !wasVisible { entrance &+= 1 }
-        if visible && animated && wasVisible && previous != surfaceRect { motion &+= 1 }
-        if settingsChanged || !wasVisible || (animated && geometryChanged) {
-            surface.rootView = SelectionSurface(settings: settings, entrance: entrance, motion: motion)
-        }
-        lastSurfaceSettings = settings
-        CATransaction.commit()
-        if visible, animateMovement, wasVisible, !ReduceMotion.enabled {
-            surface.layer?.removeAnimation(forKey: "appear")
-            animateFrame(surface.layer, from: previous, fromPosition: previousPosition, to: surfaceRect, duration: settings.easeIn)
-        } else if visible, !wasVisible, !ReduceMotion.enabled {
-            surface.layer?.removeAnimation(forKey: "glide")
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            fade.duration = settings.easeIn
-            fade.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
-            surface.layer?.add(fade, forKey: "appear")
-        }
-        surfaceVisible = visible
-        overlay.show(rect, settings: settings, animated: animateMovement)
-    }
-
-    private func animateFrame(_ layer: CALayer?, from: CGRect, fromPosition: CGPoint?, to: CGRect, duration: Double) {
-        guard let layer, duration > 0 else { layer?.removeAnimation(forKey: "glide"); return }
-        let position = CABasicAnimation(keyPath: "position")
-        let target = layer.position
-        position.fromValue = NSValue(point: fromPosition ?? CGPoint(
-            x: target.x + from.minX - to.minX + (from.width - to.width) * layer.anchorPoint.x,
-            y: target.y + from.minY - to.minY + (from.height - to.height) * layer.anchorPoint.y
-        ))
-        position.toValue = NSValue(point: target)
-        let size = CABasicAnimation(keyPath: "bounds.size")
-        size.fromValue = NSValue(size: from.size)
-        size.toValue = NSValue(size: to.size)
-        let group = CAAnimationGroup()
-        group.animations = [position, size]
-        group.duration = duration
-        group.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
-        layer.add(group, forKey: "glide")
+        rect = Self.resizedHighlight(rect, adjustment: settings.highlightWidth)
+        surface.show(rect, settings: settings, animated: animated, viewport: table.visibleRect)
     }
 }
 
+/// One noninteractive card in document coordinates. AppKit scrolls and clips
+/// it with the rows. Only its parent layer moves, including on interruption.
 @MainActor
-private final class SelectionSurfaceHost: NSHostingView<SelectionSurface> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private struct SelectionSurface: View {
-    let settings: TorrentShadowSettings
-    let entrance: Int
-    let motion: Int
-    var body: some View {
-        SelectionSurfaceContent(settings: settings, motion: motion).id(entrance)
-    }
-}
-
-private struct SelectionSurfaceContent: View {
-    let settings: TorrentShadowSettings
-    let motion: Int
-    @State private var entranceBlur = 12.0
-    @Environment(\.colorScheme) private var colorScheme
-    private var highlightColor: NSColor { HeaderFadeColor.decode(colorScheme == .dark ? settings.highlightColorDark : settings.highlightColorLight) }
-    private var white: Color {
-        let rgb = highlightColor.usingColorSpace(.sRGB) ?? .white
-        func linear(_ value: CGFloat) -> Double {
-            let value = Double(value)
-            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        let boost = min(max(settings.hdrWhite, 0), 3)
-        let red = linear(rgb.redComponent) + boost
-        let green = linear(rgb.greenComponent) + boost
-        let blue = linear(rgb.blueComponent) + boost
-        return Color(.sRGBLinear, red: red, green: green, blue: blue)
-            .headroom(max(1, red, green, blue))
-    }
-    var body: some View {
-        RoundedRectangle(cornerRadius: 12, style: .circular)
-            .fill(Color(nsColor: highlightColor))
-            .overlay {
-                if settings.hdrWhite > 0 {
-                    RoundedRectangle(cornerRadius: 12, style: .circular)
-                        .fill(white)
-                        .padding(-settings.hdrSpread)
-                        .drawingGroup(opaque: false, colorMode: .extendedLinear)
-                        .blur(radius: max(settings.hdrSoftness, 2))
-                }
-            }
-            .allowedDynamicRange(.high)
-            .overlay {
-                if settings.increasedContrast {
-                    RoundedRectangle(cornerRadius: 12, style: .circular)
-                        .strokeBorder(colorScheme == .dark ? .white.opacity(0.45) : .black.opacity(0.35), lineWidth: 1)
-                }
-            }
-            .blur(radius: entranceBlur)
-            .keyframeAnimator(initialValue: 0.0, trigger: motion) { content, blur in
-                content.blur(radius: ReduceMotion.enabled ? 0 : blur)
-            } keyframes: { _ in
-                CubicKeyframe(4, duration: max(settings.easeIn / 2, 0.001))
-                CubicKeyframe(0, duration: max(settings.easeIn / 2, 0.001))
-            }
-            .onAppear {
-                withAnimation(ReduceMotion.enabled ? nil :
-                    .timingCurve(1.0 / 3, 0, 2.0 / 3, 1, duration: settings.easeIn)) {
-                    entranceBlur = 0
-                }
-            }
-    }
-}
-
-@MainActor
-private final class ElevationOverlay: NSView {
+final class TorrentSelectionSurface: NSView {
     private let top = CALayer()
     private let bottom = CALayer()
-    private var displayedRect: CGRect?
-    private var departing: CALayer?
-    private var displayedSettings: TorrentShadowSettings?
-    func cancelMotion() {
-        top.removeAllAnimations()
-        bottom.removeAllAnimations()
-        (layer?.mask as? CAShapeLayer)?.removeAllAnimations()
-    }
+    private let face = CALayer()
+    private let glow = CALayer()
+    private var style: TorrentShadowSettings?
+    private static let radius: CGFloat = 12
+
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     init() {
         super.init(frame: .zero)
+        setAccessibilityElement(false)
         wantsLayer = true
-        layer?.masksToBounds = true
-        for shadow in [top, bottom] {
-            shadow.backgroundColor = NSColor.clear.cgColor
-            shadow.cornerRadius = 12
-            shadow.shadowColor = NSColor.black.cgColor
-            layer?.addSublayer(shadow)
-        }
-        top.shadowOpacity = 0.12
-        top.shadowRadius = 8
-        top.shadowOffset = CGSize(width: 0, height: -4)
-        bottom.shadowOpacity = 0.22
-        bottom.shadowRadius = 12
-        bottom.shadowOffset = CGSize(width: 0, height: 7)
+        clipsToBounds = false
+        layer?.masksToBounds = false
+        alphaValue = 0
+        for child in [top, bottom, face, glow] { layer?.addSublayer(child) }
+        face.cornerRadius = Self.radius
+        glow.shadowOffset = .zero
+        glow.preferredDynamicRange = .high
     }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func show(_ rect: CGRect?, settings: TorrentShadowSettings, animated: Bool) {
+
+    func hide(duration: TimeInterval) {
         guard let layer else { return }
-        if rect == displayedRect && displayedSettings == settings { return }
-        displayedSettings = settings
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setAnimationDuration(0.25)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-        defer { CATransaction.commit() }
-        guard let rect, rect.intersects(bounds) else {
-            if animated, displayedRect != nil, !ReduceMotion.enabled {
-                layer.mask = nil
-                fadePreviousRow(in: layer, duration: settings.easeOut)
-                top.shadowOpacity = 0
-                bottom.shadowOpacity = 0
-                top.removeAllAnimations()
-                bottom.removeAllAnimations()
-            } else {
-                layer.opacity = 0
-            }
-            displayedRect = nil
+        if alphaValue == 0 {
+            if duration == 0 { layer.removeAnimation(forKey: "fade") }
             return
         }
-        let moving = animated && displayedRect?.intersects(bounds) == true && displayedRect != rect && layer.opacity > 0
-        let oldFrames = [top, bottom].map { $0.presentation()?.frame ?? $0.frame }
-        let oldPaths = [top, bottom].map { $0.presentation()?.shadowPath ?? $0.shadowPath }
-        let oldMaskPath = (layer.mask?.presentation() as? CAShapeLayer)?.path ?? (layer.mask as? CAShapeLayer)?.path
-        displayedRect = rect
-        layer.opacity = 1
+        let opacity = layer.presentation()?.opacity ?? layer.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        layer.removeAnimation(forKey: "glide")
+        layer.removeAnimation(forKey: "fade")
+        alphaValue = 0
+        if duration > 0, !ReduceMotion.enabled {
+            animateOpacity(from: opacity, duration: duration)
+        }
+    }
+
+    func show(_ rect: CGRect, settings: TorrentShadowSettings, animated: Bool, viewport: CGRect) {
+        guard let layer else { return }
+        let entering = alphaValue == 0
+        let resized = frame.size != rect.size
+        let moved = frame != rect
+        guard entering || moved || style != settings else { return }
+
+        let current = layer.presentation() ?? layer
+        let previous = current.frame
+        let position = current.position
+        let canMove = !ReduceMotion.enabled && settings.easeIn > 0
+        let glide = canMove && !entering && moved && (animated || layer.animation(forKey: "glide") != nil)
+            && viewport.intersects(previous) && viewport.intersects(rect)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if moved { frame = rect }
+        if resized || style != settings {
+            apply(settings)
+            style = settings
+        }
+        if moved || !canMove { layer.removeAnimation(forKey: "glide") }
+        if entering || !canMove || animated { layer.removeAnimation(forKey: "fade") }
+        alphaValue = 1
+        if glide {
+            let move = CABasicAnimation(keyPath: "position")
+            move.fromValue = position
+            move.toValue = layer.position
+            let group = CAAnimationGroup()
+            group.animations = [move]
+            if previous.size != rect.size {
+                let scale = CABasicAnimation(keyPath: "transform")
+                scale.fromValue = CATransform3DMakeScale(previous.width / rect.width, previous.height / rect.height, 1)
+                scale.toValue = CATransform3DIdentity
+                group.animations?.append(scale)
+            }
+            group.duration = settings.easeIn
+            group.timingFunction = Self.timing
+            layer.add(group, forKey: "glide")
+        } else if entering && canMove && viewport.intersects(rect) {
+            animateOpacity(from: 0, duration: settings.easeIn)
+        }
+    }
+
+    private static let timing = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
+
+    private func animateOpacity(from opacity: Float, duration: TimeInterval) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = opacity
+        fade.toValue = Float(alphaValue)
+        fade.duration = duration
+        fade.timingFunction = Self.timing
+        layer?.add(fade, forKey: "fade")
+    }
+
+    private func apply(_ settings: TorrentShadowSettings) {
+        let path = Self.roundedPath(bounds)
+        for shadow in [top, bottom] {
+            shadow.frame = bounds
+            shadow.shadowPath = path
+            shadow.shadowColor = NSColor.black.cgColor
+        }
         top.shadowOpacity = Float(min(max(settings.topStrength, 0), 1))
         top.shadowRadius = max(settings.topSoftness, 0)
         top.shadowOffset = CGSize(width: 0, height: -max(settings.topLift, 0))
         bottom.shadowOpacity = Float(min(max(settings.bottomStrength, 0), 1))
         bottom.shadowRadius = max(settings.bottomSoftness, 0)
         bottom.shadowOffset = CGSize(width: 0, height: max(settings.bottomLift, 0))
-        for shadow in [top, bottom] {
-            shadow.frame = rect
-            shadow.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: rect.size), cornerWidth: 12, cornerHeight: 12, transform: nil)
-        }
-        // Cut out the card itself: this overlay paints shadows only, never over
-        // names, icons, progress rings or buttons.
-        let path = CGMutablePath()
-        path.addRect(bounds)
-        path.addRoundedRect(in: rect, cornerWidth: 12, cornerHeight: 12)
-        let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
-        mask.frame = bounds
-        mask.path = path
-        mask.fillRule = .evenOdd
-        layer.mask = mask
-        if moving && !ReduceMotion.enabled {
-            for (index, shadow) in [top, bottom].enumerated() {
-                shadow.removeAnimation(forKey: "shadowOpacity")
-                shadow.removeAnimation(forKey: "shadowRadius")
-                let position = CABasicAnimation(keyPath: "position")
-                position.fromValue = NSValue(point: CGPoint(x: oldFrames[index].midX, y: oldFrames[index].midY))
-                position.toValue = NSValue(point: shadow.position)
-                let size = CABasicAnimation(keyPath: "bounds.size")
-                size.fromValue = NSValue(size: oldFrames[index].size)
-                size.toValue = NSValue(size: shadow.bounds.size)
-                let shape = CABasicAnimation(keyPath: "shadowPath")
-                shape.fromValue = oldPaths[index]
-                shape.toValue = shadow.shadowPath
-                let glide = CAAnimationGroup()
-                glide.animations = [position, size, shape]
-                glide.duration = settings.easeIn
-                glide.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
-                shadow.add(glide, forKey: "glide")
-            }
-            let cutout = CABasicAnimation(keyPath: "path")
-            cutout.fromValue = oldMaskPath
-            cutout.toValue = mask.path
-            cutout.duration = settings.easeIn
-            cutout.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
-            mask.add(cutout, forKey: "glide")
-        } else if animated && !ReduceMotion.enabled {
-            for shadow in [top, bottom] {
-                animate(shadow, key: "shadowOpacity", from: 0, to: Double(shadow.shadowOpacity), duration: settings.easeIn)
-                animate(shadow, key: "shadowRadius", from: shadow.shadowRadius + 12, to: shadow.shadowRadius, duration: settings.easeIn)
-            }
-        }
+
+        let color = HeaderFadeColor.decode(settings.isDark ? settings.highlightColorDark : settings.highlightColorLight)
+        face.frame = bounds
+        face.backgroundColor = color.cgColor
+        // Draw the contrast stroke above the glow, including at maximum spread.
+        glow.frame = bounds
+        glow.cornerRadius = Self.radius
+        glow.borderWidth = settings.increasedContrast ? 1 : 0
+        glow.borderColor = settings.isDark ? NSColor.white.withAlphaComponent(0.45).cgColor
+            : NSColor.black.withAlphaComponent(0.35).cgColor
+
+        // An explicit path gives Core Animation the blurred silhouette without
+        // a SwiftUI drawing group or a blur filter over the moving subtree.
+        glow.isHidden = settings.hdrWhite <= 0 && !settings.increasedContrast
+        glow.shadowOpacity = 0
+        guard settings.hdrWhite > 0, let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let rgb = color.cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components else { return }
+        let boost = min(settings.hdrWhite, 3)
+        let r = rgb[0] + boost, g = rgb[1] + boost, b = rgb[2] + boost
+        glow.shadowColor = CGColor(headroom: Float(max(1, r, g, b)), colorSpace: space, red: r, green: g, blue: b, alpha: 1)
+        glow.shadowOpacity = 1
+        glow.shadowRadius = max(settings.hdrSoftness, 2)
+        glow.shadowPath = Self.roundedPath(bounds.insetBy(dx: -settings.hdrSpread, dy: -settings.hdrSpread))
     }
 
-    private func fadePreviousRow(in parent: CALayer, duration: Double) {
-        guard let displayedRect else { return }
-        departing?.removeFromSuperlayer()
-        let ghost = CALayer()
-        ghost.frame = bounds
-        for original in [top, bottom] {
-            let current = original.presentation() ?? original
-            let shadow = CALayer()
-            shadow.frame = original.frame
-            shadow.shadowPath = original.shadowPath
-            shadow.shadowColor = original.shadowColor
-            shadow.shadowOffset = original.shadowOffset
-            shadow.shadowOpacity = current.shadowOpacity
-            shadow.shadowRadius = current.shadowRadius + 12
-            ghost.addSublayer(shadow)
-            animate(shadow, key: "shadowRadius", from: current.shadowRadius, to: shadow.shadowRadius, duration: duration)
-        }
-        let cutout = CGMutablePath()
-        cutout.addRect(bounds)
-        cutout.addRoundedRect(in: displayedRect, cornerWidth: 12, cornerHeight: 12)
-        let mask = CAShapeLayer()
-        mask.frame = bounds
-        mask.path = cutout
-        mask.fillRule = .evenOdd
-        ghost.mask = mask
-        ghost.opacity = 0
-        parent.addSublayer(ghost)
-        animate(ghost, key: "opacity", from: 1, to: 0, duration: duration)
-        departing = ghost
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.01) { ghost.removeFromSuperlayer() }
-    }
-
-    // Yina OSC's smoothstep dissolve, with adjustable durations. Core Animation
-    // interpolates these samples; no per-frame Swift work or rendering timer.
-    private func animate(_ layer: CALayer, key: String, from: Double, to: Double, duration: Double) {
-        guard duration > 0 else { layer.removeAnimation(forKey: key); return }
-        let animation = CAKeyframeAnimation(keyPath: key)
-        animation.values = (0...120).map { index in
-            let t = Double(index) / 120
-            return from + (to - from) * t * t * (3 - 2 * t)
-        }
-        animation.duration = duration
-        animation.calculationMode = .linear
-        layer.add(animation, forKey: key)
+    private static func roundedPath(_ rect: CGRect) -> CGPath {
+        CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 }

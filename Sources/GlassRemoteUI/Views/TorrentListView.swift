@@ -332,7 +332,6 @@ struct TorrentListView: View {
         }
         .onAppear {
             presentation.setDrafts(drafts, animated: false, reduceMotion: accessibilityReduceMotion)
-            elevationController.setRows(layout.nativeRowIDs)
             stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
             elevationController.observeTable { table in
                 stickyHeaders.attach(table)
@@ -358,14 +357,13 @@ struct TorrentListView: View {
         .onChange(of: lowercaseTitles) { _, _ in stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
         .onChange(of: drafts) { _, drafts in
             presentation.setDrafts(drafts, animated: true, reduceMotion: accessibilityReduceMotion)
-            elevationController.setRows(presentation.layout.nativeRowIDs)
             stickyHeaders.configure(presentation.layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
             reconcileSelection()
         }
         .onChange(of: leftPadding) { _, _ in stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16) }
         .onChange(of: headerAppearance, initial: true) { _, appearance in stickyHeaders.configureAppearance(appearance) }
         .onChange(of: entries.map(\.id)) { _, _ in
-            elevationController.setRows(layout.nativeRowIDs)
+            elevationController.scheduleRefresh()
             stickyHeaders.configure(layout, lowercase: lowercaseTitles, inset: leftPadding + 16)
         }
         .task(id: columnWidth) {
@@ -424,8 +422,12 @@ struct TorrentListView: View {
             if id != nil { viewModeTransition.cancel() }
             elevationController.setSwiping(id)
         }
-        .onChange(of: selection, initial: true) { _, value in
-            elevationController.setSelection(value)
+        .onChange(of: TorrentSelectionTarget(id: selection, row: selection.flatMap { layout.rowIndices[$0] },
+            rowCount: layout.nativeRowIDs.count), initial: true) { _, target in
+            elevationController.setSelection(target)
+        }
+        .onChange(of: [listRowHeight, initialPadding, sectionSpacing, headerBottomPadding]) {
+            elevationController.scheduleRefresh()
         }
         .onPreferenceChange(TorrentListColumnWidthKey.self) { width in
             columnWidth = width
@@ -497,7 +499,7 @@ struct TorrentListView: View {
             TorrentDraftRow(model: model, draft: draft, grid: grid, rowHeight: listRowHeight,
                 leadingPadding: 0, trailingPadding: 0, columns: columns,
                 resume: { resumeDraft(draft) }, discard: { discardDraft(draft) }, select: { selection = draft.listID })
-                .modifier(TorrentListRowChrome(rowID: draft.listID, isSelected: selection == draft.listID,
+                .modifier(TorrentListRowChrome(isSelected: selection == draft.listID,
                     isReordering: false, isSwiping: swipingRowID == draft.listID, grid: grid,
                     rowHeight: listRowHeight, artworkOverflow: columns.showsArtwork && !grid ? TorrentIconPose.leadingOverflow : 0,
                     elevationController: elevationController, select: { selection = draft.listID }))
@@ -778,7 +780,7 @@ private struct TorrentListLiveRow: View {
             toggleTransfer: toggleTransfers
         )
         .equatable()
-        .modifier(TorrentListRowChrome(rowID: row.id, isSelected: isSelected, isReordering: isReordering,
+        .modifier(TorrentListRowChrome(isSelected: isSelected, isReordering: isReordering,
             isSwiping: isSwiping, grid: grid, rowHeight: rowHeight, artworkOverflow: artworkOverflow,
             elevationController: elevationController, select: select))
         .glassContextMenu(select: select) { contextMenuContent }

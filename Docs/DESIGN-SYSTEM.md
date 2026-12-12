@@ -32,6 +32,7 @@ Add variants only for real callers.
 | Add presentation | `GlassAddCard`, `GlassAddHeader`, `GlassAddActionControl`, `GlassModalMetrics` | resolving, ready, failure; one or multiple imports; side-by-side, wide, two-line action | Stable dimensions, title/dock structure, action and location ownership across states |
 | File browser | `TorrentFilesBrowser`, `TorrentFileRowLabel`, file-list layout support | inspector, add selection | Columns, insets, separators, file interaction, context-specific progress |
 | Torrent rows | `TorrentListView`, `TorrentRowView`, `TorrentDraftRow`, `TorrentListRowChrome`, `TorrentListLayout` | existing densities; single/group, selected/unselected, pending/active/completed | Shared row geometry and native separator policy |
+| Main list selection | `TorrentListElevationController`, `TorrentSelectionSurface` | compact and regular rows, drafts and groups | One pass-through card in table coordinates, shared shadows, HDR and interruptible motion |
 | Section titles | `TorrentStickyHeaders`, `StickyTitleLabel` | inline, pinned, outgoing; short/long section; large scroll jump | Measured position, pin inset, two-item release gap, visible current title and direct handoff |
 | Scroll effect | `glassScrollEdges`, `HeaderBackdrop` | floating controls; section titles | One native top effect, sharp foreground titles, interruptible exit |
 | Settings | `AppearancePreferences`, `GlassAppearanceDefaults`, `GlassTuningSlider`, Tune | saved override or default; explicit units | Native controls, accessible labels/values, key, meaning, units, range, default, owner |
@@ -299,6 +300,22 @@ Compilation and motion-policy checks do not establish visual transition quality.
 The user authorized one isolated sample-data demo for review; the main app must
 not be restarted or unsolicited test windows opened. Native presentation,
 interrupted switching and live drag/rename remain unverified until that review.
+
+## Main list highlight
+
+`TorrentListView` resolves the selected ID through `TorrentListLayout.rowIndices`.
+The row bridge discovers the native table. The controller takes the row rectangle
+from that table and applies the shared card insets and Tune width. During swipe
+or reorder, `TorrentListRowChrome` owns the moving row's background.
+
+The document carries one Core Animation subtree behind row content. A new
+selection starts from the current presentation position. Scrolling must leave
+the glide, shadow paths and glow intact. Tune controls the colors, shadow
+geometry, HDR glow and timing. Reduce Motion skips the glide and fades.
+Grid and inspector selection have separate owners.
+
+Run `swift test --package-path . --disable-sandbox --filter TorrentListElevationTests`
+for the selection path and `python3 Scripts/check-motion-policy.py` for timing.
 
 ## File-list interaction recovery — November 2026
 

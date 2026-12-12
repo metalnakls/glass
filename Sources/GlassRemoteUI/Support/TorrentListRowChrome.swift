@@ -4,7 +4,6 @@ import SwiftUI
 /// Shared selection, elevation and hit geometry for native torrent and draft rows.
 /// These are the existing card bounds; each caller owns its outer document inset.
 struct TorrentListRowChrome: ViewModifier {
-    let rowID: String
     let isSelected: Bool
     let isReordering: Bool
     let isSwiping: Bool
@@ -25,9 +24,7 @@ struct TorrentListRowChrome: ViewModifier {
                         .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
                 }
                 if !grid {
-                    TorrentListElevationAnchor(controller: elevationController, rowID: rowID, selected: isSelected)
-                        .padding(.leading, -14 - artworkOverflow).padding(.trailing, -14)
-                        .padding(.vertical, TorrentCardGeometry.verticalInset)
+                    TorrentListTableAnchor(controller: elevationController)
                 }
             }
             .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 12))
