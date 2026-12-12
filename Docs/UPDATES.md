@@ -213,8 +213,10 @@ success, so the installer uses `~/Library/LaunchAgents/tsmc.glass.downloads.plis
 The main app does not run the watcher. Its enable/disable control communicates
 with the worker. The worker continues when Glass closes.
 
-When Glass opens with installer-managed Smart Rename enabled, it checks the
-current GUI login’s `tsmc.glass.downloads` job. If the job is missing, Glass requests registration
+Glass checks the current GUI login’s `tsmc.glass.downloads` job when it opens
+with installer-managed Smart Rename enabled and whenever the user enables it
+in Tune. The enable check runs before Glass sends the worker its notification,
+even when the previous preference was off. If the job is missing, Glass requests registration
 through the bundled Service Management agent with that same label and worker.
 A loaded job, a disabled launchd label, or a Login Items approval requirement
 leaves registration alone. Switching Smart Rename off skips this check. The

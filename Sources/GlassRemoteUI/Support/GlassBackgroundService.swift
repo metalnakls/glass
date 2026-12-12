@@ -21,6 +21,8 @@ public enum GlassBackgroundService {
 
     public static func setEnabled(_ enabled: Bool) throws {
         if UserDefaults.standard.bool(forKey: "GlassBackground.launchAgentInstalled") {
+            // A notification alone cannot reach an unloaded LaunchAgent.
+            if enabled { try recoverMissingDownloadsWorker() }
             DistributedNotificationCenter.default().postNotificationName(
                 .init("tsmc.glass.worker.enabled"), object: enabled ? "true" : "false", deliverImmediately: true)
             UserDefaults.standard.set(enabled, forKey: "GlassBackground.enabled")
@@ -38,6 +40,10 @@ public enum GlassBackgroundService {
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: "GlassBackground.launchAgentInstalled"),
               defaults.bool(forKey: "GlassBackground.enabled") else { return }
+        try recoverMissingDownloadsWorker()
+    }
+
+    private static func recoverMissingDownloadsWorker() throws {
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let label = bundleID + ".downloads"
 

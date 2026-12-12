@@ -5,6 +5,19 @@ import Testing
 
 @Suite("Downloads worker imports")
 struct DownloadsWorkerImportTests {
+    // Calling setEnabled here would signal the user's actual Downloads helper.
+    @Test func explicitEnableChecksForMissingJobBeforeBroadcasting() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent(
+            "Sources/GlassRemoteUI/Support/GlassBackgroundService.swift"), encoding: .utf8)
+        let toggle = try #require(source.range(of: "func setEnabled("))
+        let broadcast = try #require(source[toggle.upperBound...].range(of: "DistributedNotificationCenter.default()"))
+        let beforeBroadcast = source[toggle.upperBound..<broadcast.lowerBound]
+        #expect(beforeBroadcast.contains("if enabled { try recoverMissingDownloadsWorker() }"))
+        #expect(!beforeBroadcast.contains("GlassBackground.enabled"))
+    }
+
     @Test func renamedFileOpensByItsPreviousName() async throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
