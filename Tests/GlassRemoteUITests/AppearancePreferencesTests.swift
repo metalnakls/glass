@@ -5,6 +5,28 @@ import Testing
 
 @Suite("Shared live tuning")
 struct AppearancePreferencesTests {
+    @MainActor @Test func unrelatedAndIdenticalWritesStayQuiet() throws {
+        let suite = "GlassTests.Appearance.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppearancePreferences(defaults: defaults)
+        preferences.set(0.5, for: "first")
+        let changed = Flag()
+        withObservationTracking {
+            #expect(preferences.value(for: "first", fallback: Double(0.0)) == 0.5)
+        } onChange: { changed.set() }
+        preferences.set(1, for: "other")
+        preferences.set(0.5, for: "first")
+        #expect(!changed.value)
+        defaults.set(0.2, forKey: "first")
+        preferences.invalidate()
+        #expect(changed.value)
+        #expect(preferences.value(for: "first", fallback: Double(0.0)) == 0.2)
+        defaults.removeObject(forKey: "first")
+        preferences.invalidate()
+        #expect(preferences.value(for: "first", fallback: Double(0.9)) == 0.9)
+    }
+
     @MainActor @Test("an edit invalidates another window's reader and persists independently")
     func sharedEdits() throws {
         let suite = "GlassTests.Appearance.\(UUID().uuidString)"

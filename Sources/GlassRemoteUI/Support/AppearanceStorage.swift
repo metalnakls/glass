@@ -2,26 +2,65 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// One observable source for tuning across the main scene and detached AppKit window.
-/// Persist every edit, but invalidate all readers immediately in the same process.
-@MainActor @Observable
+/// Each key is observed independently across the main scene and detached Tune window.
+@MainActor
 final class AppearancePreferences {
     static let shared = AppearancePreferences(defaults: .standard)
-    @ObservationIgnored private let defaults: UserDefaults
-    private var revision = 0
 
-    init(defaults: UserDefaults) { self.defaults = defaults }
+    @MainActor @Observable final class Entry {
+        var value: Any?
+        init(_ value: Any?) { self.value = value }
+        func update(_ next: Any?) {
+            guard !(value == nil && next == nil), (value as? NSObject)?.isEqual(next) != true else { return }
+            value = next
+        }
+    }
+
+    private let defaults: UserDefaults
+    private var entries: [String: Entry] = [:]
+    private var observer: NSObjectProtocol?
+    private var reloadPending = false
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+            object: defaults, queue: nil) { [weak self] _ in
+            Task { @MainActor in self?.scheduleReload() }
+        }
+    }
+
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private func scheduleReload() {
+        guard !reloadPending else { return }
+        reloadPending = true
+        Task { @MainActor [weak self] in
+            self?.reloadPending = false
+            self?.invalidate()
+        }
+    }
+
     func value<Value>(for key: String, fallback: Value) -> Value {
-        _ = revision
-        return defaults.object(forKey: key) as? Value ?? fallback
+        if let entry = entries[key] { return entry.value as? Value ?? fallback }
+        let entry = Entry(defaults.object(forKey: key))
+        entries[key] = entry
+        return entry.value as? Value ?? fallback
     }
-    func invalidate() { revision &+= 1 }
+
+    func invalidate() {
+        for (key, entry) in entries { entry.update(defaults.object(forKey: key)) }
+    }
+
     func resetToDefaults() {
-        for (key, value) in GlassAppearanceDefaults.effective { set(value, for: key) }
+        for (key, value) in GlassAppearanceDefaults.effective { defaults.set(value, forKey: key) }
+        invalidate()
     }
+
     func set<Value>(_ value: Value, for key: String) {
         defaults.set(value, forKey: key)
-        revision &+= 1
+        entries[key]?.update(defaults.object(forKey: key))
     }
 }
 
