@@ -43,6 +43,60 @@ private struct HeaderContinuityFixture: View {
 }
 @MainActor @Suite("Native header continuity", .serialized)
 struct TorrentHeaderContinuityTests {
+    @Test("a native scroll moves the outgoing title and material in the same transaction")
+    func immediateHandoff() async throws {
+        _ = NSApplication.shared
+        let controller = TorrentStickyHeaders()
+        let layout = makeHeaderLayout(5)
+        controller.configure(layout, lowercase: false, inset: 16)
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 500, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { controller.detach(); window.close() }
+        let host = NSHostingView(rootView: HeaderContinuityFixture(controller: controller, layout: layout))
+        window.contentView = host
+        func settle() async throws {
+            for _ in 0..<12 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await settle()
+        let table = try #require(headerDescendants(host, NSTableView.self).first)
+        let scroll = try #require(table.enclosingScrollView)
+        let clip = scroll.contentView
+        let next = try #require(layout.headerIndices["finished"])
+        func move(_ offset: CGFloat) {
+            clip.scroll(to: CGPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(clip)
+        }
+        move(table.rect(ofRow: next - 2).minY - 30)
+        try await settle()
+        let surface = try #require(headerDescendants(host, HeaderViewportSurface.self).first)
+        let title = try #require(surface.subviews.compactMap { $0 as? TitleHost }.first { $0.isPinned && !$0.isHidden })
+        let effect = try #require(surface.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        let start = clip.bounds.minY
+        let initialTitle = title.frame.minY
+        let initialEffect = effect.frame.minY
+        // Neither the clip callback nor the visible title may depend on the next main-actor turn.
+        for delta: CGFloat in [12, -6, 8, 0] {
+            move(start + delta)
+            #expect(abs(clip.bounds.minY - start - delta) < 0.5)
+            #expect(abs(title.frame.minY - initialTitle + delta) < 0.5)
+            #expect(abs(effect.frame.minY - initialEffect + delta) < 0.5)
+        }
+        let destination = table.rect(ofRow: next).minY + 100
+        move(destination)
+        #expect(title.isHidden)
+        let pinned = surface.subviews.compactMap { $0 as? TitleHost }.filter { !$0.isHidden && $0.isPinned }
+        #expect(pinned.count == 1 && pinned.first !== title)
+        move(start)
+        #expect(!title.isHidden && title.isPinned)
+        #expect(abs(title.frame.minY - initialTitle) < 0.5)
+        try await settle()
+        #expect(abs(title.frame.minY - initialTitle) < 0.5)
+    }
+
     @Test("starting a scroll after section growth or shrinkage cannot move a title without moving the document", arguments: [3, 8])
     func scrollAfterSectionChange(initialCount: Int) async throws {
         _ = NSApplication.shared

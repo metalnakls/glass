@@ -386,3 +386,21 @@ the hosted renderer and its native anchor. Those frames remain stable when
 the renderer moves between parents. `AppearancePreferences` observes each
 Tune key independently, updates both windows on writes and reconciles cached
 reads after reset, imported tuning or changes in UserDefaults.
+
+### Sticky title timing
+
+The native clip bounds notification projects the current document geometry
+immediately. A title leaving the pinned inset and the material behind it must
+move in the same scroll callback. A jump can cross multiple sections before
+the main actor next yields. Never defer the viewport projection to a task.
+
+Section edits, Tune changes, native frame changes and measured anchor changes
+invalidate the document snapshot. A global geometry callback still detects
+movement caused by earlier rows. Only layout reconciliation is queued. A stationary pinned
+title keeps its existing layer state. Scrolling interrupts an inline layout
+animation without cancelling the material fade.
+
+Run `TorrentHeaderContinuityTests.immediateHandoff` for direct forward,
+reverse and jump assertions without a run-loop wait. Pair it with
+`TorrentNativeListTests.liveHeaderSpacing`, the section growth and shrinkage
+tests and the backdrop presentation checks.

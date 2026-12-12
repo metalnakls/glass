@@ -47,8 +47,7 @@ enum TorrentStickyHeaderGeometry {
     static func displayLayout(frames: [CGRect], viewport: CGRect, sticky: Layout?) -> Layout {
         let visibleBounds = CGRect(origin: .zero, size: viewport.size)
         var titles = (sticky?.titles ?? []).filter { $0.frame.intersects(visibleBounds) }
-        let placed = Set(titles.map(\.index))
-        for (index, frame) in frames.enumerated() where !placed.contains(index) && frame.intersects(viewport) {
+        for (index, frame) in frames.enumerated() where frame.intersects(viewport) && !titles.contains(where: { $0.index == index }) {
             titles.append(Placement(index: index, frame: frame.offsetBy(dx: -viewport.minX, dy: -viewport.minY)))
         }
         return Layout(titles: titles, backdropHeight: sticky?.backdropHeight ?? 0,
@@ -168,16 +167,18 @@ final class TorrentStickyHeaders: NSObject {
         return overlay.pinnedSurface
     }
     struct Header { var id: String; var title: String; var index: Int; var inset: CGFloat; var stickyAllowed = false }
-    /// Identity of the section layout: only this invalidates the derived
-    /// float-permission and release points, never a scroll offset.
-    private struct SectionStructure: Equatable {
-        let indices: [Int]
-        let rowCount: Int
-        let releasePoints: [CGFloat]
-        let pushLead: CGFloat
+    /// Native rows can change their estimated height as List realizes them.
+    /// Keep a document snapshot between layout events, never a frozen viewport placement.
+    private struct Document {
+        let headers: [Header]
+        let frames: [CGRect]
         let stickyAllowed: [Bool]
+        let releases: [CGFloat]
+        let rowCount: Int
+        let size: CGSize
     }
-    private var structureCache: (structure: SectionStructure, stickyAllowed: [Bool], releases: [CGFloat])?
+    private var document: Document?
+    private var presenting = false
 
     private struct Measurement: Equatable {
         let leading: CGFloat
@@ -219,7 +220,8 @@ final class TorrentStickyHeaders: NSObject {
         let measured = table.convert(anchor.bounds, from: anchor)
         let row = table.rect(ofRow: index)
         guard table.row(at: CGPoint(x: measured.midX, y: measured.midY)) == index else { return }
-        if let previous = titleHosts[id], previous !== host { previous.removeFromSuperview() }
+        let replaced = titleHosts[id] !== host
+        if replaced { titleHosts[id]?.removeFromSuperview() }
         titleHosts[id] = host
         let measurement = Measurement(leading: measured.minX - row.minX, trailing: row.maxX - measured.maxX,
                                       top: measured.minY - row.minY, height: measured.height)
@@ -229,7 +231,7 @@ final class TorrentStickyHeaders: NSObject {
         headers[id] = Header(id: id, title: title, index: index, inset: inset, stickyAllowed: headers[id]?.stickyAllowed ?? false)
         let needsAttach = self.table !== table
         attach(table)
-        if changed || needsAttach { scheduleUpdate() }
+        if changed || needsAttach || replaced { scheduleUpdate() }
     }
     func attach(_ table: NSTableView) {
         guard self.table !== table, let scroll = table.enclosingScrollView else { return }
@@ -237,7 +239,7 @@ final class TorrentStickyHeaders: NSObject {
         lastViewportOrigin = nil
         overlay.removeFromSuperview()
         self.table = table
-        structureCache = nil
+        document = nil
         table.floatsGroupRows = false
         // Inline titles move with the document in the native scroll transaction.
         // Pinned titles live in the stationary viewport; only pushing moves them.
@@ -246,12 +248,10 @@ final class TorrentStickyHeaders: NSObject {
         overlay.attachViewport(to: scroll)
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(scheduleUpdate), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollDidChange), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: NSView.frameDidChangeNotification, object: scroll.contentView)
         table.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: NSView.frameDidChangeNotification, object: table)
-        // Resolve the latest viewport once per queued update. A large native
-        // scroll jump must not animate through each crossed section.
         scheduleUpdate()
     }
 
@@ -261,7 +261,7 @@ final class TorrentStickyHeaders: NSObject {
         overlay.removeFromSuperview()
         overlay.detachViewport()
         table = nil
-        structureCache = nil
+        document = nil
     }
 
     func configure(_ layout: TorrentListLayout, lowercase: Bool, inset: CGFloat) {
@@ -280,8 +280,13 @@ final class TorrentStickyHeaders: NSObject {
         for header in headers.values { _ = titleHost(id: header.id, title: header.title, inset: header.inset) }
         scheduleUpdate()
     }
-    func layoutDidChange() { scheduleUpdate() }
-    @objc private func scheduleUpdate() {
+    func layoutDidChange() {
+        // SwiftUI reports padded ancestor changes before the native frames
+        // necessarily agree. Reconcile only after that layout pass has finished.
+        scheduleUpdate()
+    }
+    private func scheduleUpdate() {
+        document = nil
         guard !updateScheduled else { return }
         updateScheduled = true
         Task { @MainActor [weak self] in
@@ -291,8 +296,38 @@ final class TorrentStickyHeaders: NSObject {
         }
     }
     @objc private func update() {
+        document = nil
+        scrollDidChange()
+    }
+
+    /// The clip has already moved. Waiting for a main-actor task here would
+    /// display the previous title and gradient over the newly visible rows.
+    @objc private func scrollDidChange() {
         guard let table, let scroll = table.enclosingScrollView else { return }
+        guard !presenting else { scheduleUpdate(); return }
+        presenting = true
+        defer { presenting = false }
+        let snapshot: Document
+        if let document, document.rowCount == table.numberOfRows, document.size == table.bounds.size {
+            snapshot = document
+        } else {
+            snapshot = measure(table)
+            document = snapshot
+        }
         let clip = scroll.contentView
+        let viewport = table.convert(clip.bounds, from: clip)
+        let didScroll = lastViewportOrigin.map { $0 != viewport.origin } ?? false
+        lastViewportOrigin = viewport.origin
+        let sticky = Self.stickyLayout(frames: snapshot.frames, viewport: viewport, appearance: appearance,
+                                       releases: snapshot.releases, stickyAllowed: snapshot.stickyAllowed)
+        let layout = TorrentStickyHeaderGeometry.displayLayout(frames: snapshot.frames, viewport: viewport, sticky: sticky)
+        if overlay.frame != table.bounds { overlay.frame = table.bounds }
+        overlay.attachViewport(to: scroll)
+        overlay.present(layout: layout, headers: snapshot.headers, hosts: titleHosts,
+                        viewport: viewport, animateInline: !didScroll && Date() < inlineMotionUntil && NSApp.currentEvent?.type != .scrollWheel)
+    }
+
+    private func measure(_ table: NSTableView) -> Document {
         // A padded SwiftUI ancestor can move without changing the anchor's
         // own frame. Geometry notifications read the final native position;
         // offscreen/recycled anchors keep their last row-relative measurement.
@@ -312,29 +347,10 @@ final class TorrentStickyHeaders: NSObject {
             let measured = measurements[header.id]
             return measured?.frame(in: row) ?? row
         }
-        let viewport = table.convert(clip.bounds, from: clip)
-        let didScroll = lastViewportOrigin.map { $0 != viewport.origin } ?? false
-        lastViewportOrigin = viewport.origin
-        let releasePoints = Self.releasePoints(headerIndices: ordered.map(\.index),
+        let releases = Self.releasePoints(headerIndices: ordered.map(\.index),
             rowCount: table.numberOfRows, pushLead: appearance.pushLead, rowFrame: { table.rect(ofRow: $0) })
-        let structure = SectionStructure(indices: ordered.map(\.index), rowCount: table.numberOfRows, releasePoints: releasePoints,
-                                         pushLead: appearance.pushLead, stickyAllowed: ordered.map(\.stickyAllowed))
-        if structureCache?.structure != structure {
-            structureCache = (structure: structure,
-                              stickyAllowed: ordered.map(\.stickyAllowed),
-                              releases: releasePoints)
-        }
-        let stickyAllowed = structureCache?.stickyAllowed ?? []
-        let releases = structureCache?.releases ?? []
-        // Pinning is a function of the current document and viewport. A section
-        // edit must not leave a frozen position to be released by the next gesture.
-        let sticky = Self.stickyLayout(frames: frames, viewport: viewport, appearance: appearance, releases: releases, stickyAllowed: stickyAllowed)
-        let layout = TorrentStickyHeaderGeometry.displayLayout(frames: frames, viewport: viewport, sticky: sticky)
-        if overlay.frame != table.bounds { overlay.frame = table.bounds }
-        overlay.attachViewport(to: scroll)
-        overlay.isHidden = false
-        overlay.present(layout: layout, headers: ordered, hosts: titleHosts,
-                        viewport: viewport, animateInline: !didScroll && Date() < inlineMotionUntil && NSApp.currentEvent?.type != .scrollWheel)
+        return Document(headers: ordered, frames: frames, stickyAllowed: ordered.map(\.stickyAllowed),
+                        releases: releases, rowCount: table.numberOfRows, size: table.bounds.size)
     }
     isolated deinit {
         NotificationCenter.default.removeObserver(self)
@@ -357,7 +373,7 @@ final class HeaderBackdrop: NSView {
             scroll.addSubview(pinnedSurface, positioned: .above, relativeTo: scroll.contentView)
         }
         if pinnedSurface.frame != scroll.contentView.frame { pinnedSurface.frame = scroll.contentView.frame }
-        pinnedSurface.isHidden = false
+        if pinnedSurface.isHidden { pinnedSurface.isHidden = false }
     }
     func detachViewport() { if !externallyHosted { pinnedSurface.removeFromSuperview() } }
     func configure(_ settings: TorrentHeaderAppearance) {
@@ -408,8 +424,8 @@ final class HeaderBackdrop: NSView {
         }
         CATransaction.commit()
     }
-    func hideTitles(except retained: Set<String> = []) {
-        for (id, host) in titles where !retained.contains(id) {
+    private func hideTitles(except retained: (String) -> Bool = { _ in false }) {
+        for (id, host) in titles where !host.isHidden && !retained(id) {
             host.isPinned = false
             host.isHidden = true
         }
@@ -429,7 +445,7 @@ final class HeaderBackdrop: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func present(layout: TorrentStickyHeaderGeometry.Layout, headers: [TorrentStickyHeaders.Header], hosts: [String: TitleHost], backdropActive: Bool? = nil, viewport: CGRect? = nil, animateInline: Bool = false) {
-        isHidden = false
+        if isHidden { isHidden = false }
         let pinnedTitle = layout.backdropTitle ?? layout.titles.first { $0.pinned }
         if let pinnedTitle { backdropHeaderID = headers[pinnedTitle.index].id }
         // When scrolling back to inline, a finishing fade follows that same
@@ -458,8 +474,7 @@ final class HeaderBackdrop: NSView {
         // Keep the whole gradient while fading out. Every title shares the
         // foreground plane above it, including incoming inline titles.
         CATransaction.commit()
-        let visible = Set(layout.titles.map { headers[$0.index].id })
-        hideTitles(except: visible)
+        hideTitles { id in layout.titles.contains { headers[$0.index].id == id } }
         for placement in layout.titles {
             let header = headers[placement.index]
             guard let host = hosts[header.id] else { continue }
@@ -469,25 +484,32 @@ final class HeaderBackdrop: NSView {
             let parent: NSView = inViewport ? pinnedSurface : self
             let frame = inViewport ? placement.frame.offsetBy(dx: viewportOffset.x, dy: viewportOffset.y)
                 : placement.frame.offsetBy(dx: viewport.minX, dy: viewport.minY)
+            let animate = animateInline && !placement.pinned && !ReduceMotion.enabled
+            let interrupt = !animate && host.hasInlineMotion
+            guard host.frame != frame || host.superview !== parent || host.isHidden || host.alphaValue != 1
+                || host.isPinned != placement.pinned || interrupt || titles[header.id] !== host else { continue }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            // Move the one cached title only when it pins or returns inline.
-            // A pinned title never counter-scrolls inside the moving document.
             if host.superview !== parent { parent.addSubview(host) }
             host.isPinned = placement.pinned
-            host.alphaValue = 1
-            if !animateInline || placement.pinned { host.layer?.removeAllAnimations() }
-            host.isHidden = false
-            titles[header.id] = host
-            // Scroll coordinates must bypass any inherited AppKit animation
-            // context.
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = animateInline && !placement.pinned && !ReduceMotion.enabled ? 0.25 : 0
-                context.allowsImplicitAnimation = context.duration > 0
-                if host.frame.size != frame.size { host.setFrameSize(frame.size) }
-                if host.frame.origin != frame.origin {
-                    if context.duration > 0 { host.animator().setFrameOrigin(frame.origin) }
-                    else { host.setFrameOrigin(frame.origin) }
+            if host.alphaValue != 1 { host.alphaValue = 1 }
+            if interrupt {
+                host.layer?.removeAllAnimations()
+                host.hasInlineMotion = false
+            }
+            if host.isHidden { host.isHidden = false }
+            if titles[header.id] !== host { titles[header.id] = host }
+            if host.frame.size != frame.size { host.setFrameSize(frame.size) }
+            if host.frame.origin != frame.origin {
+                if animate {
+                    host.hasInlineMotion = true
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.25
+                        context.allowsImplicitAnimation = true
+                        host.animator().setFrameOrigin(frame.origin)
+                    }
+                } else {
+                    host.setFrameOrigin(frame.origin)
                 }
             }
             CATransaction.commit()
@@ -513,6 +535,7 @@ final class HeaderViewportSurface: NSView {
 final class TitleHost: NSView {
     var isPinned = false
     var isRetiring = false
+    var hasInlineMotion = false
     private let hosting: NSHostingController<StickyTitleLabel>
     private var titleKey = ""
     private var currentTitle = ""
