@@ -43,6 +43,50 @@ private struct HeaderContinuityFixture: View {
 }
 @MainActor @Suite("Native header continuity", .serialized)
 struct TorrentHeaderContinuityTests {
+    @Test("returning to the document start clears an in-flight header shadow immediately")
+    func clearAtTop() async throws {
+        _ = NSApplication.shared
+        let controller = TorrentStickyHeaders()
+        let layout = makeHeaderLayout(12)
+        controller.configure(layout, lowercase: false, inset: 16)
+        var settings = TorrentHeaderAppearance()
+        settings.backgroundIn = 0
+        settings.backgroundOut = 2
+        controller.configureAppearance(settings)
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 500, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { controller.detach(); window.close() }
+        let host = NSHostingView(rootView: HeaderContinuityFixture(controller: controller, layout: layout))
+        window.contentView = host
+        window.orderFront(nil)
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+        }
+        let table = try #require(headerDescendants(host, NSTableView.self).first)
+        let scroll = try #require(table.enclosingScrollView)
+        let clip = scroll.contentView
+        let start = clip.bounds.origin
+        let surface = try #require(headerDescendants(host, HeaderViewportSurface.self).first)
+        let effect = try #require(surface.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        func move(_ y: CGFloat) {
+            clip.scroll(to: .init(x: start.x, y: y))
+            scroll.reflectScrolledClipView(clip)
+            CATransaction.flush()
+        }
+        for reverse in [false, true] {
+            move(start.y + 280)
+            try await Task.sleep(for: .milliseconds(80))
+            #expect(!effect.isHidden && effect.alphaValue > 0)
+            if reverse { move(start.y + 1) }
+            move(start.y)
+            #expect(effect.isHidden || effect.layer?.presentation()?.opacity == 0)
+            #expect(effect.alphaValue == 0)
+            #expect(surface.subviews.compactMap { $0 as? TitleHost }.contains { !$0.isHidden })
+        }
+    }
+
     @Test("a native scroll moves the outgoing title and material in the same transaction")
     func immediateHandoff() async throws {
         _ = NSApplication.shared

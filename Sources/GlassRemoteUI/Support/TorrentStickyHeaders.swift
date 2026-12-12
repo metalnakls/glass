@@ -323,8 +323,11 @@ final class TorrentStickyHeaders: NSObject {
         let layout = TorrentStickyHeaderGeometry.displayLayout(frames: snapshot.frames, viewport: viewport, sticky: sticky)
         if overlay.frame != table.bounds { overlay.frame = table.bounds }
         overlay.attachViewport(to: scroll)
+        // The native resting origin includes the safe-area inset. Rubber-band
+        // travel above it must not carry a fading shadow over the first title.
+        let atTop = clip.bounds.minY + scroll.contentInsets.top <= table.frame.minY + 0.5
         overlay.present(layout: layout, headers: snapshot.headers, hosts: titleHosts,
-                        viewport: viewport, animateInline: !didScroll && Date() < inlineMotionUntil && NSApp.currentEvent?.type != .scrollWheel)
+                        viewport: viewport, atTop: atTop, animateInline: !didScroll && Date() < inlineMotionUntil && NSApp.currentEvent?.type != .scrollWheel)
     }
 
     private func measure(_ table: NSTableView) -> Document {
@@ -444,7 +447,7 @@ final class HeaderBackdrop: NSView {
         isHidden = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func present(layout: TorrentStickyHeaderGeometry.Layout, headers: [TorrentStickyHeaders.Header], hosts: [String: TitleHost], backdropActive: Bool? = nil, viewport: CGRect? = nil, animateInline: Bool = false) {
+    func present(layout: TorrentStickyHeaderGeometry.Layout, headers: [TorrentStickyHeaders.Header], hosts: [String: TitleHost], backdropActive: Bool? = nil, viewport: CGRect? = nil, atTop: Bool = false, animateInline: Bool = false) {
         if isHidden { isHidden = false }
         let pinnedTitle = layout.backdropTitle ?? layout.titles.first { $0.pinned }
         if let pinnedTitle { backdropHeaderID = headers[pinnedTitle.index].id }
@@ -453,7 +456,21 @@ final class HeaderBackdrop: NSView {
         let backdropTitle = pinnedTitle ?? layout.titles.first { headers[$0.index].id == backdropHeaderID }
         let effectHeight = layout.backdropHeight > 0 ? layout.backdropHeight : effect.frame.height
         let relativeTop = backdropTitle.map { $0.frame.minY - TorrentStickyHeaders.topInset }
-        setBackdropActive(backdropActive ?? (pinnedTitle != nil && (relativeTop ?? 0) + effectHeight > 0))
+        if atTop {
+            backdropHeaderID = nil
+            backdropIsActive = false
+            if !effect.isHidden {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                effect.isHidden = true
+                effect.layer?.removeAnimation(forKey: "opacity")
+                effect.alphaValue = 0
+                CATransaction.commit()
+            }
+        } else {
+            if effect.isHidden { effect.isHidden = false }
+            setBackdropActive(backdropActive ?? (pinnedTitle != nil && (relativeTop ?? 0) + effectHeight > 0))
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let viewport = viewport ?? bounds

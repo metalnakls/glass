@@ -404,3 +404,8 @@ Run `TorrentHeaderContinuityTests.immediateHandoff` for direct forward,
 reverse and jump assertions without a run-loop wait. Pair it with
 `TorrentNativeListTests.liveHeaderSpacing`, the section growth and shrinkage
 tests and the backdrop presentation checks.
+
+At the main List's resting top inset or in elastic overscroll, the backdrop
+hides immediately and drops any outstanding opacity animation. The title
+remains visible. Other section exits keep the configured fade. Test
+`TorrentHeaderContinuityTests.clearAtTop` alongside the ordinary fade checks.
