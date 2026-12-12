@@ -9,6 +9,13 @@ notarized. Sparkle still verifies every update with EdDSA, so a tampered downloa
 is rejected. Because the app is unsigned, macOS quarantines the download the
 first time.
 
+## Build checks
+
+The local installer and release script both use `Scripts/build-mac-app.sh`.
+It runs the [offscreen regression checks](PERFORMANCE.md#build-checks)
+in the requested configuration before building. Skipping installation for
+distribution still runs the checks.
+
 ## Publishing a release
 
 Reserve and commit one version when preparing an authorized release, reusing any

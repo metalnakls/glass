@@ -28,6 +28,7 @@ case "$CONFIGURATION" in
 esac
 
 python3 "$ROOT_DIR/Scripts/check-motion-policy.py"
+python3 "$ROOT_DIR/Scripts/check-regressions.py" "$CONFIGURATION"
 
 # Remembers the chosen identity in .signing-identity so later builds do not ask
 # again. The file is machine-local and gitignored.
