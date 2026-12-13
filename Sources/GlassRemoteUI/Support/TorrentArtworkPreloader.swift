@@ -6,6 +6,9 @@ import Observation
 /// quality levels invalidate views, never the individual scroll coordinates.
 @MainActor @Observable
 final class TorrentScrollActivity {
+    static let deferredInteractions = ProcessInfo.processInfo.environment["GLASS_DEFER_FLING_INTERACTIONS"] == "1"
+    var defersInteractions: Bool { Self.deferredInteractions && fast }
+
     private(set) var fast = false
     @ObservationIgnored private var previous: (y: CGFloat, time: TimeInterval)?
     @ObservationIgnored private var settling: Task<Void, Never>?

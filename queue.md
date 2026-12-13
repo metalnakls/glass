@@ -2,8 +2,8 @@
 
 ## Work queue
 
-1. **Fast scrolling** · Paused by request · Glass · 2026-12-12
-   The experiment deferring menus and rename gestures during flings remains local. Revisit first-jump stalls only when requested. See [measurements](Docs/PERFORMANCE.md).
+1. **Fast scrolling** · Paused by request · Glass · 2026-12-13
+   The experiment defers swipe, context menu and rename gestures on eligible rows during fast flings. It is off by default. Nine default checks and two opt-in offscreen checks passed. When work resumes, compare the [scroll benchmark](Docs/PERFORMANCE.md#long-scrolls) with and without `GLASS_DEFER_FLING_INTERACTIONS=1`. Measure first-jump stalls separately from warm sweeps and check selection, transfer actions and gesture restoration on a trackpad. No release planned.
 
 ## Completed
 

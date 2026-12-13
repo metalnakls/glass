@@ -73,15 +73,20 @@ struct GlassPerformanceTests {
             }
             for pass in 0..<3 {
                 var cpu: [Double] = []
+                var elapsed: [Double] = []
+                var intervals: [Double] = []
                 var fullFrames = 0
                 for step in 1...60 {
                     let y = CGFloat(min(step, 60 - step)) * distance + origin.y
+                    let start = DispatchTime.now().uptimeNanoseconds
                     let begin = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                     clip.scroll(to: CGPoint(x: origin.x, y: y))
                     scroll.reflectScrolledClipView(clip)
                     host.layoutSubtreeIfNeeded()
                     cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - begin) / 1_000_000)
+                    elapsed.append(milliseconds(since: start))
                     try await Task.sleep(for: .milliseconds(8))
+                    intervals.append(milliseconds(since: start))
                     let visible = table.rows(in: table.visibleRect)
                     if visible.location != NSNotFound, visible.length > 2,
                        let row = table.rowView(atRow: visible.location + 2, makeIfNecessary: false),
@@ -89,6 +94,8 @@ struct GlassPerformanceTests {
                 }
                 print("GLASS_BENCH full artwork frames during fling", fullFrames)
                 report("fast-scroll-cpu-\(pass)", cpu)
+                report("fast-scroll-wall-\(pass)", elapsed)
+                report("fast-scroll-interval-\(pass)", intervals)
                 #expect(abs(clip.bounds.minY - origin.y) < 1)
             }
             return

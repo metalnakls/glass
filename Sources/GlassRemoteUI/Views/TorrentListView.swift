@@ -772,47 +772,28 @@ private struct TorrentListLiveRow: View {
     private var artworkOverflow: CGFloat { density.showsIcon && !grid ? TorrentIconPose.leadingOverflow : 0 }
 
     var body: some View {
+        if scrollActivity?.defersInteractions == true && !isSelected && !isSwiping && !isReordering
+            && !confirmsDataRequeue && !isAdding && row.torrentRecord != nil && folderID == nil {
+            rowContent(artwork: nil)
+                .padding(.leading, leftPadding + TorrentRowColumns.horizontalInset)
+                .padding(.trailing, rightPadding + TorrentRowColumns.horizontalInset)
+        } else {
+            interactiveRow
+        }
+    }
+
+    private var interactiveRow: some View {
         let request = folderRequest
         let direct = row.torrentRecord.flatMap {
             TorrentThumbnailInput.movie($0.summary, sourceID: $0.sourceID, isLocal: $0.sourceID == model.localSourceID)
         }
         let artwork = direct ?? (resolvedArtwork?.request == request ? resolvedArtwork?.input : nil)
         return TorrentNativeSwipeRow(enabled: !grid, kind: row.torrentRecord?.isAdding == true ? .draft : .torrent, remove: removeRow, presentationChanged: { shown in
+            guard !TorrentScrollActivity.deferredInteractions || isSwiping != shown else { return }
             isSwiping = shown
             swipePresentationChanged(shown)
         }) {
-        TorrentRowView(
-            torrent: summary,
-            showsExtensions: showExtensions,
-            density: density,
-            grid: grid,
-            folderMotion: folderMotion,
-            folderIDs: folderIDs,
-            folderID: folderID,
-            iconPosition: iconPosition,
-            torrentGroupLandingID: row.id,
-            groupIsExpanded: row.groupIsExpanded,
-            groupCount: row.groupCount,
-            toggleGroupExpansion: toggleGroupExpansion,
-            isSelected: isSelected,
-            select: select,
-            allowsInlineRename: allowsInlineRename,
-            commitInlineRename: { commitRename(summary, row.sourceID, $0) },
-            pendingOldName: pendingOldName,
-            isAdding: isAdding,
-            additionPhase: row.torrentRecord?.additionPhase,
-            additionError: row.torrentRecord?.additionError,
-            additionAccepted: row.torrentRecord?.additionAccepted ?? false,
-            shareUnavailable: shareUnavailable,
-            locateData: locateDataAction,
-            thumbnailInput: artwork,
-            fileAction: fileAction,
-            toggleTransfer: toggleTransfers
-        )
-        .equatable()
-        .modifier(TorrentListRowChrome(isSelected: isSelected, isReordering: isReordering,
-            isSwiping: isSwiping, grid: grid, rowHeight: rowHeight, artworkOverflow: artworkOverflow,
-            elevationController: elevationController, select: select))
+        rowContent(artwork: artwork)
         .background {
             if let request, let record = row.torrentRecord {
                 Color.clear.allowsHitTesting(false).accessibilityHidden(true)
@@ -850,6 +831,41 @@ private struct TorrentListLiveRow: View {
         }
     }
 
+
+    private func rowContent(artwork: TorrentThumbnailInput?) -> some View {
+        TorrentRowView(
+            torrent: summary,
+            showsExtensions: showExtensions,
+            density: density,
+            grid: grid,
+            folderMotion: folderMotion,
+            folderIDs: folderIDs,
+            folderID: folderID,
+            iconPosition: iconPosition,
+            torrentGroupLandingID: row.id,
+            groupIsExpanded: row.groupIsExpanded,
+            groupCount: row.groupCount,
+            toggleGroupExpansion: toggleGroupExpansion,
+            isSelected: isSelected,
+            select: select,
+            allowsInlineRename: allowsInlineRename,
+            commitInlineRename: { commitRename(summary, row.sourceID, $0) },
+            pendingOldName: pendingOldName,
+            isAdding: isAdding,
+            additionPhase: row.torrentRecord?.additionPhase,
+            additionError: row.torrentRecord?.additionError,
+            additionAccepted: row.torrentRecord?.additionAccepted ?? false,
+            shareUnavailable: shareUnavailable,
+            locateData: locateDataAction,
+            thumbnailInput: artwork,
+            fileAction: fileAction,
+            toggleTransfer: toggleTransfers
+        )
+        .equatable()
+        .modifier(TorrentListRowChrome(isSelected: isSelected, isReordering: isReordering,
+            isSwiping: isSwiping, grid: grid, rowHeight: rowHeight, artworkOverflow: artworkOverflow,
+            elevationController: elevationController, select: select))
+    }
 
     @ViewBuilder
     var contextMenuContent: some View {

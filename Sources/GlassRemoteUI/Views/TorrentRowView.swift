@@ -71,7 +71,11 @@ struct TorrentRowView: View, Equatable {
             delayedActivityVisible = true
         }
         .opacity(isAdding ? 0.45 : 1)
-        .background(TorrentArtworkOverflow(enabled: funMode && !grid, order: iconPosition))
+        .background {
+            if !TorrentScrollActivity.deferredInteractions || (funMode && !grid) {
+                TorrentArtworkOverflow(enabled: funMode && !grid, order: iconPosition)
+            }
+        }
         .contentShape(Rectangle())
         .onChange(of: torrent.canStopTransfer) { _, running in
             if pendingRunning == running { pendingRunning = nil; commandTask?.cancel() }
@@ -280,6 +284,11 @@ struct TorrentRowView: View, Equatable {
                     renameDraft = displayName(torrent.name)
                     renameFieldFocused = true
                 }
+        } else if scrollActivity?.defersInteractions == true && groupIsExpanded == nil && !isSelected {
+            Text(displayName(torrent.name)).textCase(nil)
+                .font(density == .compact ? .callout : .body)
+                .lineLimit(1)
+                .layoutPriority(3)
         } else {
             Group {
                 if groupIsExpanded != nil {
