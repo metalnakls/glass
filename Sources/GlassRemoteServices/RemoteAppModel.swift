@@ -53,6 +53,7 @@ public final class TorrentRecord: Identifiable {
     public private(set) var status: Int
     public private(set) var name: String
     public private(set) var season: TorrentSeasonDescriptor?
+    @ObservationIgnored fileprivate var inferredSeason: TorrentSeasonDescriptor?
     public private(set) var displayName: String?
     public private(set) var isDownloading: Bool
     public private(set) var isCompleted: Bool
@@ -88,6 +89,10 @@ public final class TorrentRecord: Identifiable {
 
     @discardableResult
     func apply(_ updatedSummary: TorrentSummary, displayName: String? = nil, season: TorrentSeasonDescriptor? = nil) -> Bool {
+        if name != updatedSummary.name || self.displayName != displayName || season != nil {
+            inferredSeason = nil
+        }
+        let season = season ?? inferredSeason
         guard summary != updatedSummary || self.displayName != displayName || self.season != season else { return false }
         let structureChanged = name != updatedSummary.name || self.displayName != displayName || self.season != season
         self.displayName = displayName
@@ -745,6 +750,8 @@ public final class RemoteAppModel {
             refreshFailures[sourceID] = nil
             let unchanged: Bool
             let cacheRecords: [TorrentSummary]?
+            let originalRevision = state.structureRevision
+            let firstRefresh = !state.hasRefreshed
             switch snapshot.torrentUpdate {
             case let .full(incoming):
                 let previous = Set(state.records.lazy.filter { !$0.isAdding }.map(\.hashString))
@@ -792,6 +799,9 @@ public final class RemoteAppModel {
                 lastOfflineRetry[pending.id] = Date()
                 Task { _ = await retryTorrentAddition(pending.id) }
             }
+            if firstRefresh || state.structureRevision != originalRevision {
+                recoverSeasonGroups(in: state, provider: provider)
+            }
             if !unchanged { yinaEpisodePublisher?(sourceID, state.records, sourceID == localSourceID, nil) }
             await refreshVisibleTorrentDetailsAfterListRefresh(sourceID: sourceID, provider: provider)
         } catch {
@@ -801,6 +811,43 @@ public final class RemoteAppModel {
             if state.isSessionStale != stale { state.isSessionStale = stale }
             let message = error.localizedDescription
             if state.refreshErrorMessage != message { state.refreshErrorMessage = message }
+        }
+    }
+
+    /// Flat season folders can share the same root after a restart without saved
+    /// aliases. Inspect only ambiguous siblings and keep inferred labels in memory.
+    private func recoverSeasonGroups(in state: TorrentSourceState, provider: any TorrentProvider) {
+        state.seasonRecovery?.cancel()
+        let folders = state.records.filter {
+            !$0.isAdding && !$0.hashString.isEmpty && $0.summary.fileCount != 1
+                && !TorrentNameCleaner.isPreviewableVideo($0.name)
+        }
+        let siblings = Dictionary(grouping: folders) { record in
+            TorrentSeriesIdentity.key(for: record.season?.title ?? record.name)
+        }
+        var candidates: [(TorrentRecord, String)] = []
+        for group in siblings.values where group.count > 1 {
+            for record in group where record.season == nil {
+                guard record.displayName == nil || record.displayName == record.name else { continue }
+                candidates.append((record, record.name))
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        state.seasonRecovery = Task { [weak self, weak state] in
+            for (record, root) in candidates {
+                guard !Task.isCancelled, let self, let state,
+                      sources.contains(where: { $0 === state }) else { return }
+                guard let files = try? await readFiles(hash: record.hashString, sourceID: state.id, provider: provider).files,
+                      !Task.isCancelled, record.name == root, record.season == nil,
+                      state.records.contains(where: { $0 === record }),
+                      let descriptor = TorrentNameCleaner.seasonDescriptor(for: .init(rootName: root, files: files)),
+                      TorrentSeriesIdentity.key(for: descriptor.title) == TorrentSeriesIdentity.key(for: root)
+                else { continue }
+                record.inferredSeason = .init(title: root, season: descriptor.season)
+                if record.apply(record.summary, displayName: record.displayName) {
+                    state.structureRevision &+= 1
+                }
+            }
         }
     }
 

@@ -7,6 +7,29 @@ import Testing
 @MainActor
 @Suite("Remote app model")
 struct RemoteAppModelTests {
+    @Test("Flat show folders recover distinct seasons without saved names", arguments: ["Fargo", "The Walking Dead"])
+    func recoverFlatSeasons(title: String) async throws {
+        let client = StubRPCClient()
+        let model = makeModel(profile: makeProfile(), factory: StubRPCClientFactory { _ in client })
+        let records = (1...3).map { number in
+            TorrentSummary(id: number, hashString: "show-\(number)", name: title, status: number == 2 ? 4 : 0,
+                percentDone: number == 3 ? 1 : 0, rateDownload: 0, rateUpload: 0,
+                sizeWhenDone: 100, leftUntilDone: number == 3 ? 0 : 100, eta: -1, uploadRatio: 0,
+                peersConnected: nil, downloadDir: "/library", fileCount: 2)
+        }
+        await client.setFetchTorrents(records)
+        await model.refresh()
+        for _ in 0..<50 where model.torrentRecords.contains(where: { $0.season == nil }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.torrentRecords.compactMap { $0.season?.season } == [1, 2, 3])
+        await model.refresh()
+        #expect(model.torrentRecords.compactMap { $0.season?.title } == [title, title, title])
+        #expect(await client.fetchTorrentFilesCount == 3)
+        #expect(await client.renamedPaths.isEmpty)
+        #expect(model.selectedTorrentDetails == nil)
+    }
+
     @Test("local display aliases still rename the physical download")
     func localAliasRenamesPhysicalFolder() async throws {
         let local = StubLocalTransmissionSession()
@@ -2036,6 +2059,10 @@ private actor StubRPCClient: TransmissionRPCServicing {
 
     func fetchTorrentFiles(hashString: String) async throws -> TorrentDetails {
         fetchTorrentFilesCount += 1
+        if hashString.hasPrefix("show-"), let number = Int(hashString.dropFirst(5)) {
+            return TorrentDetails(id: number, hashString: hashString, name: "Show",
+                files: ["01", "02"].map { TorrentFile(name: "Show/S0\(number)E\($0).mkv", length: 50, bytesCompleted: 0) })
+        }
         let capturedBytes = inspectorFileBytesCompleted
         if holdNextFileResponse {
             holdNextFileResponse = false

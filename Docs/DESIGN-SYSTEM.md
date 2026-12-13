@@ -370,6 +370,12 @@ and depth while each refresh supplies current file telemetry.
 estimated history budget. Pressure discards history without removing the
 displayed snapshot.
 
+Before sectioning, `RemoteAppModel` checks matching folder roots within each
+source for missing season labels. File metadata can supply a single season
+number when saved names are unavailable. Recovery uses the shared file reader
+and changes only in-memory presentation. `TorrentNameSequenceGrouper` still
+requires distinct numbers. Paused and completed siblings stay in the group.
+
 `TorrentListViewport` owns the native table connections for selection, sticky
 headers, folder motion and artwork. The selection controller reports a new
 table through a weak callback. Capturing the SwiftUI list here would keep its

@@ -7,6 +7,23 @@ import Testing
 @MainActor
 @Suite("Torrent library presentation")
 struct TorrentListPresentationTests {
+    @Test("Season identities group queued, active and completed siblings before sectioning")
+    func mixedStatusSeasonGroup() throws {
+        let source = UUID()
+        let records = (1...3).map { number in
+            let summary = TorrentSummary(id: number, hashString: "season-\(number)", name: "The Walking Dead",
+                status: number == 2 ? TransmissionTorrentStatus.downloading.rawValue : TransmissionTorrentStatus.stopped.rawValue,
+                percentDone: Double(number - 1) / 2, rateDownload: 0, rateUpload: 0, sizeWhenDone: 100,
+                leftUntilDone: UInt64((3 - number) * 50), eta: -1, uploadRatio: 0, peersConnected: nil, downloadDir: "/library")
+            return TorrentRecord(summary, sourceID: source, season: .init(title: summary.name, season: number))
+        }
+        let rows = TorrentListRowPresentation.rows(records: records, pendingRenameNames: [:], expandedGroupIDs: [])
+        #expect(rows.count == 1)
+        let group = try #require(rows.first)
+        #expect(group.groupMemberIDs == records.map(\.id))
+        #expect(TorrentListSection.sections(for: rows).map(\.id) == ["unfinished"])
+    }
+
     @Test("a lone season keeps the series title until a group supplies season labels", arguments: [false, true])
     func standaloneSeasonTitle(pending: Bool) throws {
         let source = UUID()

@@ -14,6 +14,7 @@ public final class TorrentSourceState: Identifiable {
     public internal(set) var isShowingCachedTorrents = false
     public internal(set) var isSessionStale = false
     public internal(set) var refreshErrorMessage: String?
+    @ObservationIgnored var seasonRecovery: Task<Void, Never>?
     internal var hasRefreshed = false
 
     init(id: UUID) {
