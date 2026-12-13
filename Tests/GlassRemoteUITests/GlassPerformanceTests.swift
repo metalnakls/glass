@@ -140,6 +140,11 @@ struct GlassPerformanceTests {
 struct InspectorPresentationTests {
     @Test(arguments: [false, true]) func uncachedSelection(dark: Bool) async throws {
         _ = NSApplication.shared
+        // Standalone snapshots don't run GlassApp.init or its appearance registration.
+        if ProcessInfo.processInfo.environment["GLASS_INSPECTOR_SNAPSHOTS"] != nil {
+            UserDefaults.standard.register(defaults: GlassAppearanceDefaults.bundled)
+            AppearancePreferences.shared.invalidate()
+        }
         let sample = TorrentTestSessionState()
         let model = sample.model
         await model.refresh(sourceID: model.localSourceID)
