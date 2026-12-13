@@ -5,6 +5,20 @@ import Testing
 
 @MainActor
 struct TorrentInspectorCacheTests {
+    @Test func pendingPreviewUsesKnownFileTypeWithoutEnablingOpen() {
+        let source = UUID()
+        let movie = TorrentSummary(id: 1, hashString: "movie", name: "Example.mkv", status: 0,
+            percentDone: 0, rateDownload: 0, rateUpload: 0, sizeWhenDone: 100, leftUntilDone: 100,
+            eta: -1, uploadRatio: 0, peersConnected: nil, downloadDir: "/library")
+        let preview = TorrentSingleFilePreview.pending(movie, sourceID: source, isLocal: false, grouped: false)
+        #expect(!preview.isFolder)
+        #expect(preview.input?.filePath == movie.name)
+        #expect(preview.input?.sourceID == source)
+        #expect(preview.onOpen == nil)
+        let group = TorrentSingleFilePreview.pending(movie, sourceID: source, isLocal: false, grouped: true)
+        #expect(group.isFolder && group.input == nil && group.onOpen == nil)
+    }
+
     @Test func widthMatchesOriginalAndReusesMeasurements() {
         let column = TorrentSizeColumn()
         let font = NSFont.preferredFont(forTextStyle: .caption1)

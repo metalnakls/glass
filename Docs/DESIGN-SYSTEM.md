@@ -356,7 +356,10 @@ for the selection path and `python3 Scripts/check-motion-policy.py` for timing.
 ### Inspector responsiveness and artwork
 
 The selection adapter passes the selected record or live group through to the
-Inspector. An uncached selection shows its name, size and progress immediately.
+Inspector. An uncached selection uses the same preview, location and progress
+controls as a loaded file. The file type comes from the original name even
+when extensions are hidden. Folders and groups show a folder until the tree
+arrives. Open and Quick Look require confirmed file details.
 Only the spinner or connection failure waits for the six-second deadline.
 Previous content is inaccessible during the handoff. Tune blur, Reduce Motion,
 native file selection, folder expansion and the current selection's edits stay

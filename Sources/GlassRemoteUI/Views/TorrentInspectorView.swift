@@ -79,24 +79,13 @@ struct TorrentInspectorView: View {
         }
     }
 
-    private func selectionSummary(loading: Bool) -> some View {
-        let summaries = selectedTorrentGroup?.torrents ?? selectedRecord.map { [$0.summary] } ?? []
-        let title = selectedTorrentGroup?.displayName ?? selectedRecord?.displayName ?? selectedRecord?.name ?? ""
-        return VStack(spacing: 8) {
-            Text(verbatim: title)
-                .font(.headline).lineLimit(3).multilineTextAlignment(.center)
-            if !summaries.isEmpty {
-                let progress = TorrentInspectorProgress(torrents: summaries)
-                Text(verbatim: formatBytes(progress.totalBytes) + " · " + formatPercent(progress.fraction))
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            if loading {
-                GlassActivityIndicator(label: LocalizedStringKey(glassText("Loading torrent details")), presentation: .alreadyDelayed)
-            }
-        }
-        .padding()
-        .accessibilityElement(children: .combine)
-        .allowsHitTesting(false)
+    private var pendingContent: some View {
+        let members = selectedTorrentGroup?.torrents ?? selectedRecord.map { [$0.summary] } ?? []
+        return TorrentInspectorContent(model: model, platformIntegration: platformIntegration,
+            snapshot: TorrentInspectorSnapshot(sourceID: sourceID, group: selectedTorrentGroup),
+            members: members, fileSearchText: .constant(""), editSession: editSession,
+            commandsEnabled: false, onApply: { _ in })
+            .allowsHitTesting(false)
     }
 
     var body: some View {
@@ -105,7 +94,16 @@ struct TorrentInspectorView: View {
         let status = presentation(waiting: waiting)
         selectionContent(displayed, waiting: waiting, status: status)
         .overlay {
-            if waiting && !status.isFailure { selectionSummary(loading: status == .loading) }
+            if waiting && !status.isFailure {
+                pendingContent
+                    .id(requestKey)
+                    .overlay {
+                        if status == .loading {
+                            GlassActivityIndicator(label: LocalizedStringKey(glassText("Loading torrent details")), presentation: .alreadyDelayed)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
         }
         .animation(GlassMotion.inspectorBlur(enabled: blurEnabled, waiting: waiting, easeIn: blurEaseIn, easeOut: blurEaseOut, reduceMotion: reduceMotion), value: waiting)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -307,7 +305,7 @@ private struct TorrentInspectorContent: View {
 
     private func thumbnailInput(for entry: TorrentFileBrowserEntry, details: TorrentDetails) -> TorrentThumbnailInput? {
         guard let directory = details.downloadDir,
-              ["mkv", "mp4", "m4v", "mov", "avi", "webm", "ts", "m2ts", "mpeg", "mpg"].contains(URL(fileURLWithPath: entry.originalPath).pathExtension.lowercased()) else { return nil }
+              TorrentThumbnailInput.isPreviewableVideo(entry.originalPath) else { return nil }
         return TorrentThumbnailInput(sourceID: sourceID, hashString: details.hashString,
             downloadDirectory: directory, filePath: entry.originalPath, length: entry.size,
             isComplete: entry.completedBytes >= entry.size, isLocal: sourceID == model.localSourceID)
@@ -320,7 +318,11 @@ private struct TorrentInspectorContent: View {
 
     var body: some View {
         Group {
-            if let details = snapshot.details, snapshot.group == nil,
+            if awaitingFiles, let first = members.first {
+                TorrentSingleFilePreview.pending(first, sourceID: sourceID, isLocal: sourceID == model.localSourceID,
+                                                 grouped: snapshot.group != nil)
+                    .accessibilityLabel(Text(verbatim: snapshot.group?.displayName ?? first.name))
+            } else if let details = snapshot.details, snapshot.group == nil,
                details.files.count == 1, let entry = fileEntries(for: details).first {
                     TorrentSingleFilePreview(name: entry.displayName, size: entry.size, input: thumbnailInput(for: entry, details: details), onOpen: entry.isComplete ? {
                         let row = TorrentFileTreeRow(id: entry.originalPath, name: entry.displayName, depth: 0, indices: [entry.index], size: entry.size, entry: entry)
@@ -421,7 +423,8 @@ private struct TorrentInspectorContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var supportsSearch: Bool { snapshot.group != nil || (snapshot.details?.files.count ?? 0) > 1 }
+    private var awaitingFiles: Bool { snapshot.details == nil && snapshot.groupDetails.isEmpty && snapshot.filesError == nil }
+    private var supportsSearch: Bool { !awaitingFiles && (snapshot.group != nil || (snapshot.details?.files.count ?? 0) > 1) }
 
     private var allCompleted: Bool { !members.isEmpty && members.allSatisfy(\.isCompleted) }
 
@@ -429,7 +432,7 @@ private struct TorrentInspectorContent: View {
 
     private var bottomDock: some View {
             HStack(spacing: 8) {
-                if editSession.hasSelection {
+                if !awaitingFiles && editSession.hasSelection {
                     GlassPillButton { onApply(true) } label: { Text(glassText("Download")).frame(maxWidth: .infinity) }
                         .glassEffectID("primary", in: footerGlassNamespace)
                         .glassEffectTransition(.matchedGeometry)
@@ -437,7 +440,7 @@ private struct TorrentInspectorContent: View {
                         .tint(.red)
                         .glassEffectID("secondary", in: footerGlassNamespace)
                         .glassEffectTransition(.matchedGeometry)
-                } else if editSession.hasChanges {
+                } else if !awaitingFiles && editSession.hasChanges {
                     GlassPillButton { onApply(nil) } label: { Text(glassText("Apply")).frame(maxWidth: .infinity) }
                 } else {
                     if !allCompleted && (!permanentSearch || !supportsSearch) && (!searchPresented || !supportsSearch) {

@@ -1,17 +1,24 @@
 import AppKit
+import GlassRemoteCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A single file uses the same Finder artwork and live glass as list items.
 struct TorrentSingleFilePreview: View {
     let name: String
     let size: UInt64
+    var isFolder = false
     var input: TorrentThumbnailInput?
     var onOpen: (() -> Void)?
     @State private var thumbnail: NSImage?
     @State private var hovering = false
     @State private var refreshID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func pending(_ summary: TorrentSummary, sourceID: UUID, isLocal: Bool, grouped: Bool) -> Self {
+        let folder = grouped || TorrentArtworkKind.isFolder(name: summary.name, fileCount: summary.fileCount)
+        return Self(name: summary.name, size: summary.sizeWhenDone, isFolder: folder,
+                    input: folder ? nil : .movie(summary, sourceID: sourceID, isLocal: isLocal))
+    }
 
     private var previewInput: TorrentThumbnailInput? {
         guard var input else { return nil }
@@ -58,7 +65,8 @@ struct TorrentSingleFilePreview: View {
                     .frame(maxWidth: 360, maxHeight: 420)
                     .modifier(TorrentIconShadow())
             } else {
-                NativeGlassIcon(image: NSWorkspace.shared.icon(for: UTType(filenameExtension: (name as NSString).pathExtension) ?? .data), size: 180)
+                NativeGlassIcon(image: TorrentFileIconCache.icon(fileName: name, isFolder: isFolder, pointSize: 180),
+                                size: 180, isFolder: isFolder)
             }
         }
         .contentShape(Rectangle())
