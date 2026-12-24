@@ -11,3 +11,4 @@
 - **Inspector preview** · 2026-12-13 · Installed locally. The waiting inspector uses the existing artwork and progress controls. All 418 tests passed. Standalone screenshots now register bundled appearance settings. Verified light and dark folder previews offscreen.
 
 - **Glass 13** · 2026-12-12 · Published with the viewport, header and worker fixes. Release checks, worker probes, update feed and Pages installer verified.
+- 2026-12-24 — Keep routine edits lightweight and record project work in one queue.
